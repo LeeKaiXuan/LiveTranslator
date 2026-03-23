@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Optional
+
+import yaml
+from pydantic import BaseModel, Field
+
+from core.types import AudioSourceType, STTEngineType, TranslationBackend
+
+logger = logging.getLogger(__name__)
+
+CONFIG_FILE = Path("config.yaml")
+
+
+class AudioConfig(BaseModel):
+    source_type: AudioSourceType = AudioSourceType.WASAPI_LOOPBACK
+    device_id: Optional[int] = None
+    process_pid: Optional[int] = None
+    sample_rate: int = 16000
+
+
+class STTConfig(BaseModel):
+    engine: STTEngineType = STTEngineType.FASTER_WHISPER
+    language: str = "ja"
+    model_size: str = "large-v3"
+    api_key: str = ""
+    # Whisper parameters
+    chunk_duration: float = 5.0  # seconds per chunk sent to whisper
+    beam_size: int = 5
+    # VAD parameters
+    vad_threshold: float = 0.3  # lower = more sensitive (0.0-1.0)
+    vad_min_speech_ms: int = 100  # minimum speech duration to keep
+    vad_min_silence_ms: int = 500  # silence duration to split segments
+    vad_speech_pad_ms: int = 300  # padding around detected speech
+    # Hallucination filter
+    no_speech_threshold: float = 0.7  # drop segments above this no_speech_prob
+
+
+class TranslationConfig(BaseModel):
+    backend: TranslationBackend = TranslationBackend.OLLAMA
+    ollama_model: str = "qwen2.5:7b"
+    gemini_model: str = "gemini-2.5-flash-lite"
+    openai_model: str = "gpt-4o-mini"
+    target_lang: str = "zh-TW"
+    prompt_template: str = "vtuber"
+    custom_prompt: str = ""  # If non-empty, overrides prompt_template
+    context_window: int = 3
+    timeout: float = 5.0
+    ollama_url: str = "http://localhost:11434/v1"
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+
+    @property
+    def active_model(self) -> str:
+        """Return the model name for the currently selected backend."""
+        if self.backend == TranslationBackend.OLLAMA:
+            return self.ollama_model
+        elif self.backend == TranslationBackend.GEMINI:
+            return self.gemini_model
+        elif self.backend == TranslationBackend.OPENAI:
+            return self.openai_model
+        return self.ollama_model
+
+
+class DisplayConfig(BaseModel):
+    width: int = 800
+    height: int = 450
+    opacity: float = 0.85
+    font_family: str = "Microsoft JhengHei"
+    font_size_translation: int = 18
+    font_size_source: int = 14
+    font_size_romaji: int = 10
+    color_translation: str = "#00ff00"
+    color_source: str = "#cccccc"
+    color_romaji: str = "#888888"
+    color_background: str = "#000000"
+    history_count: int = 4
+    click_through: bool = False
+    position_x: Optional[int] = None
+    position_y: Optional[int] = None
+
+
+class HotkeyConfig(BaseModel):
+    toggle_pause: str = "ctrl+shift+t"
+    toggle_music: str = "ctrl+shift+m"
+    show_settings: str = "ctrl+shift+s"
+    toggle_click_through: str = "ctrl+shift+x"
+
+
+class AppConfig(BaseModel):
+    audio: AudioConfig = Field(default_factory=AudioConfig)
+    stt: STTConfig = Field(default_factory=STTConfig)
+    translation: TranslationConfig = Field(default_factory=TranslationConfig)
+    display: DisplayConfig = Field(default_factory=DisplayConfig)
+    hotkeys: HotkeyConfig = Field(default_factory=HotkeyConfig)
+    music_mode: bool = False
+
+
+def load_config(path: Path = CONFIG_FILE) -> AppConfig:
+    if path.exists():
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if data:
+                return AppConfig(**data)
+        except Exception:
+            logger.exception("Failed to load config from %s, using defaults", path)
+    return AppConfig()
+
+
+def save_config(config: AppConfig, path: Path = CONFIG_FILE) -> None:
+    try:
+        data = config.model_dump(mode="json")
+        path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True), encoding="utf-8")
+        logger.info("Config saved to %s", path)
+    except Exception:
+        logger.exception("Failed to save config to %s", path)
