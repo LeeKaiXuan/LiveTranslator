@@ -1,0 +1,22 @@
+# Core dependencies
+proc-tap>=1.0.0
+pyaudiowpatch>=0.2.12
+faster-whisper>=1.0.0
+nvidia-cublas-cu12
+numpy
+
+# Config
+pydantic>=2.0
+pyyaml
+
+# Translation backends
+openai>=1.0
+google-genai>=1.0
+
+# Text processing
+pykakasi
+
+# UI
+pystray
+Pillow
+keyboard
