@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      width: 360px;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 13px;
+      margin: 0;
+      padding: 12px;
+      background: #1e1e2e;
+      color: #cdd6f4;
+    }
+    h3 {
+      margin: 0 0 10px;
+      font-size: 15px;
+      color: #89b4fa;
+    }
+    .tab-list {
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid #45475a;
+      border-radius: 6px;
+      margin-bottom: 10px;
+    }
+    .tab-item {
+      padding: 8px 10px;
+      cursor: pointer;
+      border-bottom: 1px solid #313244;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tab-item:last-child { border-bottom: none; }
+    .tab-item:hover { background: #313244; }
+    .tab-item.selected { background: #45475a; color: #89b4fa; }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .controls label { font-size: 12px; }
+    .controls input {
+      width: 60px;
+      padding: 4px 6px;
+      border: 1px solid #45475a;
+      border-radius: 4px;
+      background: #313244;
+      color: #cdd6f4;
+      font-size: 12px;
+    }
+    button {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      width: 100%;
+    }
+    button.start {
+      background: #a6e3a1;
+      color: #1e1e2e;
+    }
+    button.stop {
+      background: #f38ba8;
+      color: #1e1e2e;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .status {
+      margin-top: 8px;
+      font-size: 12px;
+      text-align: center;
+      min-height: 16px;
+    }
+    .status.ok { color: #a6e3a1; }
+    .status.error { color: #f38ba8; }
+    .status.info { color: #89b4fa; }
+  </style>
+</head>
+<body>
+  <h3>LiveTranslator Tab Capture</h3>
+  <div class="tab-list" id="tabList"></div>
+  <div class="controls">
+    <label>Port:</label>
+    <input type="number" id="port" value="8765" min="1024" max="65535">
+  </div>
+  <button id="actionBtn" class="start" disabled>Start Capture</button>
+  <div class="status" id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

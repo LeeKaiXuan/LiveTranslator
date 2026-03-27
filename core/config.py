@@ -19,6 +19,7 @@ class AudioConfig(BaseModel):
     device_id: Optional[int] = None
     process_pid: Optional[int] = None
     sample_rate: int = 16000
+    ws_port: int = 8765
 
 
 class STTConfig(BaseModel):

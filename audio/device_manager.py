@@ -29,6 +29,10 @@ def create_audio_source(config: AudioConfig) -> AudioSource:
     Falls back to WASAPI loopback if stereo mix is unavailable,
     and updates config accordingly.
     """
+    if config.source_type == AudioSourceType.CHROME_TAB:
+        from audio.chrome_tab_capture import ChromeTabCaptureSource
+        return ChromeTabCaptureSource(port=config.ws_port)
+
     if config.source_type == AudioSourceType.PROCESS:
         if config.process_pid is None:
             raise ValueError("process_pid must be set for per-process capture")
