@@ -2,7 +2,7 @@
 
 Real-time audio translation subtitle overlay for Windows.
 
-Captures audio from any application (browser, media player, video call, game) or system-wide, transcribes speech using faster-whisper, translates to Traditional Chinese via Ollama/Gemini/OpenAI, and displays floating subtitles on your screen. Works with any audio source — live streams, recorded videos, meetings, podcasts, and more.
+Captures audio from any application (browser, media player, video call, game), a single browser tab, or system-wide, transcribes speech using faster-whisper, translates to Traditional Chinese via Ollama/Gemini/OpenAI, and displays floating subtitles on your screen. Works with any audio source — live streams, recorded videos, meetings, podcasts, and more.
 
 ---
 
@@ -61,6 +61,19 @@ Choose **one** of the following:
 > - Add `config.yaml` to your `.gitignore` if using version control
 > - If you accidentally leak a key, revoke it immediately from the provider's dashboard and generate a new one
 
+### Step 4 (Optional): Install Chrome Tab Capture Extension
+
+If you want to capture audio from a **single browser tab** (e.g. one specific YouTube tab), install the included Chrome extension:
+
+1. Open Chrome and navigate to `chrome://extensions`
+2. Enable **Developer mode** by toggling the switch in the top-right corner
+3. Click the **Load unpacked** button
+4. Browse to the `chrome_extension/` folder inside the LiveTranslator project directory and select it
+5. The **LiveTranslator Tab Capture** extension icon (a cat face) will appear in your Chrome toolbar
+6. (Optional) Click the puzzle piece icon in Chrome's toolbar and **pin** the extension for easy access
+
+> **Note:** This step is only needed if you want per-tab audio capture. For per-application or system-wide capture, skip this step.
+
 ---
 
 ## Quick Start
@@ -81,9 +94,9 @@ python main.py
 1. **Play audio** in any application (browser, media player, etc.)
 2. **Right-click** the subtitle overlay → **Settings**
 3. In the **Audio** tab:
-   - Set Source Type to `process`
-   - Click **Refresh Processes**
-   - Select your browser process (e.g. `chrome.exe`)
+   - Set Source Type to `process` (per-app), `chrome_tab` (single browser tab), or `wasapi_loopback` (all audio)
+   - For `process`: Click **Refresh Processes** and select your app (e.g. `chrome.exe`)
+   - For `chrome_tab`: Install the Chrome extension from `chrome_extension/` folder (see [Chrome Tab Capture](#chrome-tab-capture-single-browser-tab))
 4. In the **Translation** tab:
    - Select your backend (ollama / gemini / openai)
    - Enter API keys if using cloud backends
@@ -131,8 +144,9 @@ All settings are saved to `config.yaml` and can be edited via the Settings GUI o
 ### Audio Tab
 | Setting | Description |
 |---------|-------------|
-| Source Type | `process` (per-app) or `wasapi_loopback` (all system audio) |
-| Process | Which application to capture audio from |
+| Source Type | `process` (per-app), `wasapi_loopback` (all system audio), or `chrome_tab` (single browser tab) |
+| Process | Which application to capture audio from (process mode) |
+| WebSocket Port | Port for Chrome extension communication (chrome_tab mode, default: 8765) |
 
 ### STT Tab
 | Setting | Description |
@@ -170,6 +184,34 @@ Captures audio from a **single application** using Windows WASAPI per-process lo
 
 Captures **all system audio**. Simpler setup but captures everything including game sounds, notifications, etc.
 
+### Chrome Tab Capture (Single Browser Tab)
+
+Captures audio from a **single browser tab** using a Chrome extension. Perfect when you have multiple tabs playing audio (e.g. two YouTube streams) and only want to translate one.
+
+> **Note:** Per-process capture (`process` mode) cannot distinguish between browser tabs because all tabs share the same process. Chrome Tab mode solves this by using the Chrome `tabCapture` API to isolate a single tab's audio.
+
+#### Setup
+
+1. Open Chrome and go to `chrome://extensions`
+2. Enable **Developer mode** (toggle in the top-right corner)
+3. Click **Load unpacked** and select the `chrome_extension/` folder inside the LiveTranslator project directory
+4. The **LiveTranslator Tab Capture** extension icon appears in your toolbar
+
+#### Usage
+
+1. In LiveTranslator Settings → Audio tab, set Source Type to `chrome_tab` and click **Save**
+2. Click the **LiveTranslator Tab Capture** extension icon in Chrome's toolbar
+3. Select the tab you want to capture from the list
+4. Click **Start Capture**
+5. The popup shows "Capturing audio" — you can **close the popup safely**, capture continues in the background
+6. Audio from only the selected tab is transcribed and translated
+7. To stop, click the extension icon again and click **Stop Capture**
+
+> **Tips:**
+> - You can still hear the tab's audio normally while capturing
+> - The WebSocket port in Settings must match the port shown in the extension popup (default: 8765)
+> - If connection fails, make sure LiveTranslator is running with `chrome_tab` source selected before clicking Start Capture in the extension
+
 ---
 
 ## Troubleshooting
@@ -178,6 +220,13 @@ Captures **all system audio**. Simpler setup but captures everything including g
 - Check that the correct process is selected in Settings → Audio
 - Try switching to `wasapi_loopback` mode to test with all system audio
 - Make sure the target application is actually playing audio
+- **Chrome Tab mode:** Make sure the extension shows "Capturing audio" and the WebSocket port matches Settings
+
+### Chrome Tab capture not connecting
+- Make sure LiveTranslator is running with `chrome_tab` source selected **before** clicking Start Capture in the extension
+- Check that the WebSocket port matches (default: 8765) in both Settings and the extension popup
+- If the port is in use, change it in both Settings and the extension popup
+- Reload the extension in `chrome://extensions` if it stops working
 
 ### STT not working / very slow
 - Ensure faster-whisper model has been downloaded (check console output)
@@ -284,9 +333,17 @@ LiveTranslator/
 │   └── types.py         # Shared types
 │
 ├── audio/               # Audio capture
-│   ├── process_capture.py   # Per-process (ProcTap)
-│   ├── wasapi_loopback.py   # System-wide (WASAPI)
-│   └── device_manager.py    # Device/process listing
+│   ├── process_capture.py     # Per-process (ProcTap)
+│   ├── wasapi_loopback.py     # System-wide (WASAPI)
+│   ├── chrome_tab_capture.py  # Chrome tab (WebSocket)
+│   └── device_manager.py      # Device/process listing
+│
+├── chrome_extension/    # Chrome extension for tab capture
+│   ├── manifest.json
+│   ├── popup.html / popup.js  # Extension popup UI
+│   ├── background.js          # Service worker
+│   ├── offscreen.html / .js   # Persistent audio capture
+│   └── processor.js           # AudioWorklet PCM processor
 │
 ├── stt/                 # Speech-to-text
 │   └── faster_whisper_stt.py

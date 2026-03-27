@@ -10,6 +10,7 @@ class AudioSourceType(str, Enum):
     WASAPI_LOOPBACK = "wasapi_loopback"
     STEREO_MIX = "stereo_mix"
     STREAM_EXTRACT = "stream_extract"
+    CHROME_TAB = "chrome_tab"
 
 
 class STTEngineType(str, Enum):

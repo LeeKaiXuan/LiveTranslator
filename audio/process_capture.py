@@ -74,26 +74,16 @@ def list_window_processes() -> list[ProcessInfo]:
     except Exception:
         logger.warning("Failed to get process names via tasklist")
 
-    # Group window titles by PID, pick the longest/most descriptive
-    pid_best_title: dict[int, str] = {}
-    pid_all_titles: dict[int, list[str]] = {}
-    for pid, title in windows:
-        pid_all_titles.setdefault(pid, []).append(title)
-        existing = pid_best_title.get(pid, "")
-        if len(title) > len(existing):
-            pid_best_title[pid] = title
-
-    # Build result list
+    # Build result list – one entry per window so the user can pick any of them.
+    # Multiple windows may share the same PID (e.g. browser tabs); audio capture
+    # is per-process so all windows under one PID share one audio stream.
     processes = []
-    for pid, title in sorted(pid_best_title.items(), key=lambda x: x[1]):
+    for pid, title in sorted(windows, key=lambda x: x[1]):
         name = pid_to_name.get(pid, "unknown")
-        all_titles = pid_all_titles.get(pid, [])
-        # Show count if multiple windows
-        suffix = f" (+{len(all_titles)-1} windows)" if len(all_titles) > 1 else ""
         processes.append(ProcessInfo(
             pid=pid,
             name=name,
-            title=f"{title}{suffix}",
+            title=title,
         ))
 
     return processes

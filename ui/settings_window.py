@@ -107,7 +107,7 @@ class SettingsWindow:
         )
         source_combo.grid(row=0, column=1, sticky=tk.W, pady=5, padx=5)
         source_combo.bind("<<ComboboxSelected>>", self._on_audio_source_changed)
-        tip(source_combo, "process = capture one app only\nwasapi_loopback = capture all system audio\nstereo_mix = legacy mode (needs Stereo Mix device)")
+        tip(source_combo, "process = capture one app only\nwasapi_loopback = capture all system audio\nstereo_mix = legacy mode (needs Stereo Mix device)\nchrome_tab = capture a single browser tab via extension")
 
         # Process selection with window titles
         self._capture_label = ttk.Label(frame, text="Capture from:")
@@ -133,12 +133,37 @@ class SettingsWindow:
         self._process_btn_frame.grid(row=2, column=1, sticky=tk.W, pady=5, padx=5)
         ttk.Button(self._process_btn_frame, text="Refresh", command=self._refresh_processes).pack(side=tk.LEFT)
 
+        # Chrome Tab capture panel (shown when source = chrome_tab)
+        self._chrome_tab_frame = ttk.LabelFrame(frame, text="Chrome Tab Capture", padding=8)
+        self._chrome_tab_frame.grid(row=4, column=0, columnspan=2, sticky=tk.EW, pady=5, padx=5)
+
+        ttk.Label(self._chrome_tab_frame, text="WebSocket Port:").grid(row=0, column=0, sticky=tk.W, pady=2)
+        self._ws_port_var = tk.IntVar(value=self._config.audio.ws_port)
+        ws_port_spin = ttk.Spinbox(
+            self._chrome_tab_frame, textvariable=self._ws_port_var,
+            from_=1024, to=65535, width=8,
+        )
+        ws_port_spin.grid(row=0, column=1, sticky=tk.W, pady=2, padx=5)
+        tip(ws_port_spin, "Port for the WebSocket server that receives\naudio from the Chrome extension.")
+
+        ttk.Label(
+            self._chrome_tab_frame,
+            text="Install the Chrome extension:\n"
+            "1. Open chrome://extensions\n"
+            "2. Enable Developer Mode\n"
+            "3. Click 'Load unpacked' → select chrome_extension/ folder\n"
+            "4. Click the extension icon → select a tab → Start Capture",
+            font=("Segoe UI", 8), foreground="gray",
+            justify=tk.LEFT,
+        ).grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(5, 0))
+
         ttk.Label(
             frame, text="Per-process: captures only the selected app's audio.\n"
             "WASAPI Loopback: captures all system audio.\n"
-            "Stereo Mix: legacy mode (requires Stereo Mix device).",
+            "Stereo Mix: legacy mode (requires Stereo Mix device).\n"
+            "Chrome Tab: capture a single browser tab via extension.",
             font=("Segoe UI", 8), foreground="gray",
-        ).grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(10, 0), padx=5)
+        ).grid(row=5, column=0, columnspan=2, sticky=tk.W, pady=(10, 0), padx=5)
 
         self._refresh_processes()
         self._update_process_list_state()
@@ -243,12 +268,30 @@ class SettingsWindow:
         self._update_process_list_state()
 
     def _update_process_list_state(self) -> None:
-        """Enable/disable process list based on audio source type."""
-        is_process = self._audio_source_var.get() == AudioSourceType.PROCESS.value
+        """Show/hide panels based on audio source type."""
+        source = self._audio_source_var.get()
+        is_process = source == AudioSourceType.PROCESS.value
+        is_chrome = source == AudioSourceType.CHROME_TAB.value
+
+        # Process list visibility
         state = tk.NORMAL if is_process else tk.DISABLED
         self._process_listbox.config(state=state)
         fg = "" if is_process else "gray"
         self._capture_label.config(foreground=fg)
+        if is_process:
+            self._process_frame.grid()
+            self._process_btn_frame.grid()
+            self._capture_label.grid()
+        else:
+            self._process_frame.grid_remove()
+            self._process_btn_frame.grid_remove()
+            self._capture_label.grid_remove()
+
+        # Chrome tab panel visibility
+        if is_chrome:
+            self._chrome_tab_frame.grid()
+        else:
+            self._chrome_tab_frame.grid_remove()
 
     def _on_stt_engine_changed(self, _event=None) -> None:
         self._refresh_stt_options()
@@ -567,6 +610,7 @@ class SettingsWindow:
             if 0 <= idx < len(self._processes):
                 c.audio.process_pid = self._processes[idx].pid
                 c.audio.source_type = AudioSourceType.PROCESS
+        c.audio.ws_port = self._ws_port_var.get()
 
         # STT
         c.stt.engine = STTEngineType(self._stt_engine_var.get())

@@ -193,7 +193,6 @@ class Application:
                 try:
                     # Stop old pipeline with a hard timeout
                     old_pipeline = self._pipeline
-                    self._pipeline = None
                     if old_pipeline:
                         old_pipeline._active = False  # Force-signal stop
                         try:
@@ -201,17 +200,19 @@ class Application:
                         except Exception:
                             logger.warning("Error stopping old pipeline, continuing")
 
-                    # Create new pipeline
-                    self._pipeline = Pipeline(
+                    # Create new pipeline, assign before scheduling start
+                    new_pipeline = Pipeline(
                         config=new_config,
                         event_bus=self._bus,
                         display=self._overlay,
                     )
+                    self._pipeline = new_pipeline
                     # Schedule start on main thread
                     if self._root:
                         self._root.after(300, self._start_pipeline)
                 except Exception as e:
                     logger.exception("Failed to restart pipeline after settings change")
+                    self._pipeline = None
                     if self._overlay:
                         self._overlay.show_status(f"Restart error: {e}")
                 finally:
