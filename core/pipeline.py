@@ -124,13 +124,32 @@ class Pipeline:
     def is_music_mode(self) -> bool:
         return self._music_mode
 
-    def start(self) -> None:
-        """Initialize and start all pipeline components."""
+    def detach_audio_source(self) -> Optional[AudioSource]:
+        """Remove and return the audio source without stopping it.
+
+        Use this to hand off a running audio source to a new pipeline,
+        so persistent connections (e.g. Chrome tab WebSocket) survive restarts.
+        """
+        source = self._audio_source
+        self._audio_source = None
+        return source
+
+    def start(self, audio_source: Optional[AudioSource] = None) -> None:
+        """Initialize and start all pipeline components.
+
+        Args:
+            audio_source: If provided, reuse this already-running audio source
+                instead of creating a new one.
+        """
         logger.info("Starting pipeline...")
         self._display.show_status("Initializing...")
 
         # Create components
-        self._audio_source = create_audio_source(self._config.audio)
+        if audio_source is not None:
+            self._audio_source = audio_source
+            logger.info("Reusing existing audio source")
+        else:
+            self._audio_source = create_audio_source(self._config.audio)
         self._stt_engine = create_stt_engine(self._config)
         self._translator = create_translator(self._config)
 
@@ -154,8 +173,9 @@ class Pipeline:
         # Start STT with callback
         self._stt_engine.start(on_result=self._on_stt_result)
 
-        # Start audio capture
-        self._audio_source.start()
+        # Start audio capture (skip if reusing an already-running source)
+        if audio_source is None:
+            self._audio_source.start()
 
         # Audio feed thread
         self._active = True
@@ -192,11 +212,18 @@ class Pipeline:
 
         try:
             if self._translation_executor:
-                self._translation_executor.shutdown(wait=False, cancel_futures=True)
-        except TypeError:
-            # Python < 3.9 doesn't have cancel_futures
-            if self._translation_executor:
-                self._translation_executor.shutdown(wait=False)
+                executor = self._translation_executor
+                # Shut down in a helper thread so we don't block indefinitely
+                def _shutdown():
+                    try:
+                        executor.shutdown(wait=True, cancel_futures=True)
+                    except TypeError:
+                        executor.shutdown(wait=True)
+                    except Exception:
+                        pass
+                t = threading.Thread(target=_shutdown, daemon=True)
+                t.start()
+                t.join(timeout=5.0)
         except Exception:
             pass
 

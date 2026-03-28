@@ -117,3 +117,4 @@ def save_config(config: AppConfig, path: Path = CONFIG_FILE) -> None:
         logger.info("Config saved to %s", path)
     except Exception:
         logger.exception("Failed to save config to %s", path)
+        raise

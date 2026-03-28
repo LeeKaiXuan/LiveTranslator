@@ -657,7 +657,14 @@ class SettingsWindow:
         c.hotkeys.show_settings = self._hk_settings_var.get()
         c.hotkeys.toggle_click_through = self._hk_click_through_var.get()
 
-        save_config(c)
+        try:
+            save_config(c)
+        except Exception as e:
+            logger.exception("Failed to save config")
+            import tkinter.messagebox as mb
+            mb.showerror("Save Error", f"Failed to save settings:\n{e}")
+            return
+
         if self._on_save:
             self._on_save(c)
 
