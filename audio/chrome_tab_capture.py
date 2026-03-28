@@ -96,8 +96,14 @@ class ChromeTabCaptureSource(AudioSource):
 
     def stop(self) -> None:
         self._active = False
-        if self._loop and self._stop_event:
-            self._loop.call_soon_threadsafe(self._stop_event.set)
+        loop = self._loop
+        stop_event = self._stop_event
+        if loop is not None and stop_event is not None:
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(stop_event.set)
+            except RuntimeError:
+                pass  # Loop already closed
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._connected = False

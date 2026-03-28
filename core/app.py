@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 import tkinter as tk
 from typing import Optional
 
@@ -32,6 +33,7 @@ class Application:
         self._root: Optional[tk.Tk] = None
         self._settings_window: Optional[SettingsWindow] = None
         self._overlay_visible = True
+        self._restart_lock = threading.Lock()
 
     def run(self) -> None:
         """Main entry point. Load config, build UI, start pipeline."""
@@ -41,7 +43,10 @@ class Application:
         from pathlib import Path
         if not Path("config.yaml").exists():
             logger.info("First run detected, saving default config")
-            save_config(self._config)
+            try:
+                save_config(self._config)
+            except Exception:
+                logger.warning("Failed to save default config")
 
         # Load plugins
         load_plugins(self._bus)
@@ -107,8 +112,6 @@ class Application:
 
     def _start_pipeline(self) -> None:
         """Start the pipeline. Called from the main thread after UI is ready."""
-        import threading
-
         if self._needs_setup():
             logger.info("Audio source not configured, opening settings...")
             if self._overlay:
@@ -119,7 +122,9 @@ class Application:
         def _start():
             try:
                 if self._pipeline:
-                    self._pipeline.start()
+                    reused = getattr(self, "_reused_audio_source", None)
+                    self._reused_audio_source = None
+                    self._pipeline.start(audio_source=reused)
             except Exception as e:
                 logger.exception("Failed to start pipeline")
                 if self._overlay:
@@ -159,7 +164,10 @@ class Application:
         status = "Click-through ON (Ctrl+Shift+X to disable)" if new_val else "Click-through OFF"
         if self._overlay:
             self._overlay.show_status(status)
-        save_config(self._config)
+        try:
+            save_config(self._config)
+        except Exception:
+            logger.warning("Failed to save click-through config")
         logger.info(status)
 
     def _open_settings(self) -> None:
@@ -173,6 +181,7 @@ class Application:
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         try:
+            old_audio_config = self._config.audio.model_copy()
             self._config = new_config
             logger.info("Configuration updated")
 
@@ -182,17 +191,24 @@ class Application:
                 self._overlay.show_status("Restarting pipeline...")
 
             # Restart pipeline in background to avoid blocking the UI
-            import threading
-
-            if getattr(self, "_restarting", False):
+            if not self._restart_lock.acquire(blocking=False):
                 logger.warning("Pipeline restart already in progress, skipping")
                 return
-            self._restarting = True
 
             def _restart():
                 try:
-                    # Stop old pipeline with a hard timeout
                     old_pipeline = self._pipeline
+                    reused_source = None
+
+                    # If audio config unchanged, keep the audio source alive
+                    # (preserves Chrome tab WebSocket connection, etc.)
+                    audio_changed = old_audio_config != new_config.audio
+                    if not audio_changed and old_pipeline:
+                        reused_source = old_pipeline.detach_audio_source()
+                        if reused_source:
+                            logger.info("Audio config unchanged, reusing audio source")
+
+                    # Stop old pipeline (audio source already detached if reusing)
                     if old_pipeline:
                         old_pipeline._active = False  # Force-signal stop
                         try:
@@ -207,28 +223,32 @@ class Application:
                         display=self._overlay,
                     )
                     self._pipeline = new_pipeline
+                    self._reused_audio_source = reused_source
                     # Schedule start on main thread
                     if self._root:
                         self._root.after(300, self._start_pipeline)
                 except Exception as e:
                     logger.exception("Failed to restart pipeline after settings change")
                     self._pipeline = None
+                    self._reused_audio_source = None
                     if self._overlay:
                         self._overlay.show_status(f"Restart error: {e}")
                 finally:
-                    self._restarting = False
+                    self._restart_lock.release()
 
             threading.Thread(target=_restart, daemon=True).start()
 
         except Exception:
             logger.exception("Error applying settings")
-            self._restarting = False
 
     def _on_geometry_changed(self, display_config) -> None:
         """Called when the overlay is moved or resized. Persist to config."""
         if self._config:
             self._config.display = display_config
-            save_config(self._config)
+            try:
+                save_config(self._config)
+            except Exception:
+                logger.warning("Failed to save geometry config")
 
     def _on_state_changed(self, state: AppState) -> None:
         if self._tray:

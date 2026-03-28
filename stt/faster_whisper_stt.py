@@ -163,7 +163,19 @@ class FasterWhisperSTT(STTEngine):
         self._active = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5.0)
+        # Explicitly release model and reclaim GPU/CPU memory
+        model = self._model
         self._model = None
+        if model is not None:
+            del model
+            import gc
+            gc.collect()
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass
         logger.info("FasterWhisperSTT stopped")
 
     @staticmethod
