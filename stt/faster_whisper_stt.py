@@ -122,9 +122,10 @@ class FasterWhisperSTT(STTEngine):
         self._thread: Optional[threading.Thread] = None
 
     def start(self, on_result: Callable[[STTResult], None]) -> None:
+        # Always update callback (needed when reusing engine across pipelines)
+        self._on_result = on_result
         if self._active:
             return
-        self._on_result = on_result
         self._active = True
 
         logger.info("Loading faster-whisper model '%s'...", self._model_size)
@@ -162,20 +163,22 @@ class FasterWhisperSTT(STTEngine):
     def stop(self) -> None:
         self._active = False
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=5.0)
-        # Explicitly release model and reclaim GPU/CPU memory
-        model = self._model
-        self._model = None
-        if model is not None:
+            self._thread.join(timeout=10.0)
+        # Only release the native model when the processing thread has fully
+        # exited.  If the thread is still alive (join timed out), the model may
+        # be in use by model.transcribe() — deleting it would cause a segfault.
+        if self._thread is None or not self._thread.is_alive():
+            model = self._model
+            self._model = None
+            # Let Python's GC handle the CTranslate2 model cleanup naturally.
+            # Avoid explicit gc.collect() + torch.cuda.empty_cache() here —
+            # they can segfault when CTranslate2's CUDA allocator and PyTorch's
+            # cache interact on repeated model reloads.
             del model
-            import gc
-            gc.collect()
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except ImportError:
-                pass
+        else:
+            logger.warning("STT thread still alive after timeout, deferring model cleanup")
+            self._model = None  # prevent further use; let GC handle native cleanup
+        self._thread = None
         logger.info("FasterWhisperSTT stopped")
 
     @staticmethod
@@ -212,7 +215,7 @@ class FasterWhisperSTT(STTEngine):
                 buf.clear()
 
     def _transcribe(self, audio_data: bytes) -> None:
-        if self._model is None or self._on_result is None:
+        if not self._active or self._model is None or self._on_result is None:
             return
 
         try:
@@ -221,7 +224,7 @@ class FasterWhisperSTT(STTEngine):
             # Convert PCM bytes to float32 numpy array
             samples = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
 
-            segments, info = self._model.transcribe(
+            segments_iter, info = self._model.transcribe(
                 samples,
                 language=self._language,
                 beam_size=self._beam_size,
@@ -233,6 +236,9 @@ class FasterWhisperSTT(STTEngine):
                     speech_pad_ms=self._vad_speech_pad_ms,
                 ),
             )
+            # Materialize immediately — the iterator lazily reads from the native
+            # model, so we must not hold it across a potential model deletion.
+            segments = list(segments_iter)
 
             text_parts = []
             for segment in segments:

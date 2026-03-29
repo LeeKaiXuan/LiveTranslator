@@ -59,10 +59,13 @@ class OllamaTranslator(Translator):
             parsed = extract_json(content)
 
             if parsed:
+                zh = parsed.get("zh", content)
+                if isinstance(zh, list):
+                    zh = "; ".join(str(x) for x in zh)
                 return TranslationResult(
                     source=parsed.get("ja", text),
                     romaji=parsed.get("romaji", romaji),
-                    translation=parsed.get("zh", content),
+                    translation=str(zh),
                     source_lang=source_lang,
                     target_lang=target_lang,
                 )
