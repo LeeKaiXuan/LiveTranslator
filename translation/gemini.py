@@ -79,10 +79,14 @@ class GeminiTranslator(Translator):
                         self._current_model = model
 
                     if parsed:
+                        zh = parsed.get("zh", content)
+                        # LLMs sometimes return a list instead of a string
+                        if isinstance(zh, list):
+                            zh = "; ".join(str(x) for x in zh)
                         return TranslationResult(
                             source=parsed.get("ja", text),
                             romaji=parsed.get("romaji", romaji),
-                            translation=parsed.get("zh", content),
+                            translation=str(zh),
                             source_lang=source_lang,
                             target_lang=target_lang,
                         )

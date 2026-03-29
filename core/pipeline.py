@@ -134,12 +134,28 @@ class Pipeline:
         self._audio_source = None
         return source
 
-    def start(self, audio_source: Optional[AudioSource] = None) -> None:
+    def detach_stt_engine(self) -> Optional[STTEngine]:
+        """Remove and return the STT engine without stopping it.
+
+        Use this to hand off a running STT engine to a new pipeline,
+        avoiding expensive CUDA model reload and potential segfaults.
+        """
+        engine = self._stt_engine
+        self._stt_engine = None
+        return engine
+
+    def start(
+        self,
+        audio_source: Optional[AudioSource] = None,
+        stt_engine: Optional[STTEngine] = None,
+    ) -> None:
         """Initialize and start all pipeline components.
 
         Args:
             audio_source: If provided, reuse this already-running audio source
                 instead of creating a new one.
+            stt_engine: If provided, reuse this already-loaded STT engine
+                instead of loading a new model.
         """
         logger.info("Starting pipeline...")
         self._display.show_status("Initializing...")
@@ -150,7 +166,11 @@ class Pipeline:
             logger.info("Reusing existing audio source")
         else:
             self._audio_source = create_audio_source(self._config.audio)
-        self._stt_engine = create_stt_engine(self._config)
+        if stt_engine is not None:
+            self._stt_engine = stt_engine
+            logger.info("Reusing existing STT engine")
+        else:
+            self._stt_engine = create_stt_engine(self._config)
         self._translator = create_translator(self._config)
 
         # Verify translation backend is reachable

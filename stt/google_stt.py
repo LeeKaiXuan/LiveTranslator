@@ -33,6 +33,8 @@ class GoogleSTT(STTEngine):
         self._executor = ThreadPoolExecutor(max_workers=3)
 
     def start(self, on_result: Callable[[STTResult], None]) -> None:
+        # Always update callback (needed when reusing engine across pipelines)
+        self._on_result = on_result
         if self._active:
             return
         try:
@@ -41,7 +43,6 @@ class GoogleSTT(STTEngine):
             raise RuntimeError(
                 "SpeechRecognition is not installed. Install with: pip install SpeechRecognition"
             )
-        self._on_result = on_result
         self._active = True
         self._thread = threading.Thread(target=self._process_loop, daemon=True)
         self._thread.start()

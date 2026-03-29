@@ -124,7 +124,9 @@ class Application:
                 if self._pipeline:
                     reused = getattr(self, "_reused_audio_source", None)
                     self._reused_audio_source = None
-                    self._pipeline.start(audio_source=reused)
+                    reused_stt = getattr(self, "_reused_stt_engine", None)
+                    self._reused_stt_engine = None
+                    self._pipeline.start(audio_source=reused, stt_engine=reused_stt)
             except Exception as e:
                 logger.exception("Failed to start pipeline")
                 if self._overlay:
@@ -173,6 +175,9 @@ class Application:
     def _open_settings(self) -> None:
         if self._config is None:
             return
+        # Snapshot config BEFORE the settings window mutates it in-place.
+        # _save() modifies the same object, so we need a deep copy for diffing.
+        self._config_before_edit = self._config.model_copy(deep=True)
         self._settings_window = SettingsWindow(
             config=self._config,
             on_save=self._on_settings_saved,
@@ -181,13 +186,27 @@ class Application:
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         try:
-            old_audio_config = self._config.audio.model_copy()
+            old_config = getattr(self, "_config_before_edit", None) or new_config
             self._config = new_config
             logger.info("Configuration updated")
 
             # Apply display changes immediately (opacity, fonts, colors)
             if self._overlay:
                 self._overlay.apply_config(new_config.display)
+
+            # Check which sections actually changed
+            audio_changed = old_config.audio != new_config.audio
+            stt_changed = old_config.stt != new_config.stt
+            translation_changed = old_config.translation != new_config.translation
+
+            # Only restart pipeline if audio/STT/translation config changed
+            if not (audio_changed or stt_changed or translation_changed):
+                logger.info("Only display/hotkey settings changed, no pipeline restart needed")
+                if self._overlay:
+                    self._overlay.show_status("Settings applied")
+                return
+
+            if self._overlay:
                 self._overlay.show_status("Restarting pipeline...")
 
             # Restart pipeline in background to avoid blocking the UI
@@ -199,16 +218,23 @@ class Application:
                 try:
                     old_pipeline = self._pipeline
                     reused_source = None
+                    reused_stt = None
 
                     # If audio config unchanged, keep the audio source alive
                     # (preserves Chrome tab WebSocket connection, etc.)
-                    audio_changed = old_audio_config != new_config.audio
                     if not audio_changed and old_pipeline:
                         reused_source = old_pipeline.detach_audio_source()
                         if reused_source:
                             logger.info("Audio config unchanged, reusing audio source")
 
-                    # Stop old pipeline (audio source already detached if reusing)
+                    # If STT config unchanged, keep the STT engine alive
+                    # (avoids expensive CUDA model reload and potential segfaults)
+                    if not stt_changed and old_pipeline:
+                        reused_stt = old_pipeline.detach_stt_engine()
+                        if reused_stt:
+                            logger.info("STT config unchanged, reusing STT engine")
+
+                    # Stop old pipeline (detached components won't be stopped)
                     if old_pipeline:
                         old_pipeline._active = False  # Force-signal stop
                         try:
@@ -224,6 +250,7 @@ class Application:
                     )
                     self._pipeline = new_pipeline
                     self._reused_audio_source = reused_source
+                    self._reused_stt_engine = reused_stt
                     # Schedule start on main thread
                     if self._root:
                         self._root.after(300, self._start_pipeline)
