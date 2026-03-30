@@ -52,7 +52,13 @@ class SubtitleOverlay(Display):
         root.overrideredirect(True)
 
         if c.position_x is not None and c.position_y is not None:
-            root.geometry(f"+{c.position_x}+{c.position_y}")
+            # Ensure at least 100px of the window is visible on-screen
+            sw = root.winfo_screenwidth()
+            sh = root.winfo_screenheight()
+            min_visible = 100
+            if (c.position_x + min_visible > 0 and c.position_x < sw
+                    and c.position_y + min_visible > 0 and c.position_y < sh):
+                root.geometry(f"+{c.position_x}+{c.position_y}")
 
         # Mouse bindings for move + resize
         root.bind("<Motion>", self._on_mouse_move)
