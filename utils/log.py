@@ -13,9 +13,26 @@ MAX_LOG_FILES = 5
 MAX_LOG_SIZE = 5 * 1024 * 1024  # 5MB per file
 
 
+_faulthandler_fd = None  # keep alive so faulthandler's fd isn't GC'd
+
+
 def setup_logging(level: str = "INFO") -> None:
     """Configure structured logging with console + rotating file output."""
+    global _faulthandler_fd
     LOG_DIR.mkdir(exist_ok=True)
+
+    # Detect previous unclean shutdown
+    clean_marker = LOG_DIR / ".clean_shutdown"
+    if not clean_marker.exists() and (LOG_DIR / "app.log").exists():
+        logging.getLogger(__name__).warning(
+            "Previous session did not shut down cleanly (possible native crash)"
+        )
+    clean_marker.unlink(missing_ok=True)
+
+    # Enable faulthandler for native crash diagnostics (SIGSEGV, SIGABRT, etc.)
+    import faulthandler
+    _faulthandler_fd = open(LOG_DIR / "native_crash.log", "w")
+    faulthandler.enable(file=_faulthandler_fd, all_threads=True)
 
     root = logging.getLogger()
     root.setLevel(logging.DEBUG)  # Capture everything; handlers filter
@@ -122,4 +139,12 @@ def _write_crash_log(exc_type, exc_value, exc_tb, thread_name: str = "main") -> 
 
     except Exception:
         # Last resort — don't let crash logging itself crash
+        pass
+
+
+def mark_clean_shutdown() -> None:
+    """Write a marker file so the next startup knows we exited cleanly."""
+    try:
+        (LOG_DIR / ".clean_shutdown").write_text("ok")
+    except Exception:
         pass

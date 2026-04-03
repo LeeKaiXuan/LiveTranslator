@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import tkinter as tk
 from typing import Optional
 
@@ -34,6 +35,7 @@ class Application:
         self._settings_window: Optional[SettingsWindow] = None
         self._overlay_visible = True
         self._restart_lock = threading.Lock()
+        self._restart_deadline: float = 0.0
 
     def run(self) -> None:
         """Main entry point. Load config, build UI, start pipeline."""
@@ -210,9 +212,18 @@ class Application:
                 self._overlay.show_status("Restarting pipeline...")
 
             # Restart pipeline in background to avoid blocking the UI
+            now = time.monotonic()
             if not self._restart_lock.acquire(blocking=False):
-                logger.warning("Pipeline restart already in progress, skipping")
-                return
+                if now < self._restart_deadline:
+                    logger.warning("Pipeline restart already in progress, skipping")
+                    return
+                else:
+                    # Previous restart exceeded deadline (possible native crash
+                    # that skipped the finally block).  Replace the stale lock.
+                    logger.warning("Previous restart exceeded deadline, forcing lock recovery")
+                    self._restart_lock = threading.Lock()
+                    self._restart_lock.acquire()
+            self._restart_deadline = now + 60.0
 
             def _restart():
                 try:
@@ -234,13 +245,26 @@ class Application:
                         if reused_stt:
                             logger.info("STT config unchanged, reusing STT engine")
 
-                    # Stop old pipeline (detached components won't be stopped)
+                    # Stop old pipeline in an isolated daemon thread so a native
+                    # crash (e.g. CUDA segfault) doesn't kill the restart thread.
                     if old_pipeline:
                         old_pipeline._active = False  # Force-signal stop
-                        try:
-                            old_pipeline.stop()
-                        except Exception:
-                            logger.warning("Error stopping old pipeline, continuing")
+                        # Flush logs so diagnostic context is on disk before
+                        # entering potentially dangerous native destructor path
+                        for handler in logging.getLogger().handlers:
+                            handler.flush()
+
+                        def _do_stop():
+                            try:
+                                old_pipeline.stop()
+                            except Exception:
+                                logger.warning("Error stopping old pipeline")
+
+                        stop_thread = threading.Thread(target=_do_stop, daemon=True)
+                        stop_thread.start()
+                        stop_thread.join(timeout=15.0)
+                        if stop_thread.is_alive():
+                            logger.warning("Old pipeline stop timed out, continuing with new pipeline")
 
                     # Create new pipeline, assign before scheduling start
                     new_pipeline = Pipeline(
@@ -325,4 +349,6 @@ class Application:
                 self._root.destroy()
         except Exception:
             pass
+        from utils.log import mark_clean_shutdown
+        mark_clean_shutdown()
         os._exit(0)
