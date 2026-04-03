@@ -63,6 +63,12 @@ HALLUCINATIONS = {
 # Also filter segments where the same word repeats (e.g. "んんんんん")
 MIN_UNIQUE_CHARS = 2
 
+# Prevent native CUDA segfaults by keeping old model references alive.
+# CTranslate2's destructor can segfault when freeing CUDA memory after
+# prolonged GPU usage.  Orphaning the reference here avoids calling __del__;
+# the OS reclaims all GPU memory at process exit regardless.
+_orphaned_models: list = []
+
 
 def _normalize(text: str) -> str:
     """Strip whitespace and common punctuation for hallucination matching."""
@@ -167,17 +173,14 @@ class FasterWhisperSTT(STTEngine):
         # Only release the native model when the processing thread has fully
         # exited.  If the thread is still alive (join timed out), the model may
         # be in use by model.transcribe() — deleting it would cause a segfault.
-        if self._thread is None or not self._thread.is_alive():
-            model = self._model
-            self._model = None
-            # Let Python's GC handle the CTranslate2 model cleanup naturally.
-            # Avoid explicit gc.collect() + torch.cuda.empty_cache() here —
-            # they can segfault when CTranslate2's CUDA allocator and PyTorch's
-            # cache interact on repeated model reloads.
-            del model
-        else:
-            logger.warning("STT thread still alive after timeout, deferring model cleanup")
-            self._model = None  # prevent further use; let GC handle native cleanup
+        model = self._model
+        self._model = None
+        if model is not None:
+            # Never explicitly delete CUDA models — CTranslate2's native
+            # destructor can segfault after prolonged GPU usage.  Orphan
+            # the reference so Python never calls __del__ on it.
+            _orphaned_models.append(model)
+            logger.info("CUDA model orphaned (total orphaned: %d)", len(_orphaned_models))
         self._thread = None
         logger.info("FasterWhisperSTT stopped")
 
