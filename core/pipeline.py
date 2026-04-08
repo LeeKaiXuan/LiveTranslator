@@ -327,6 +327,7 @@ class Pipeline:
                 self._display.show_translation(tr)
                 self._bus.emit(EventType.POST_TRANSLATE, tr)
             except FuturesTimeoutError:
+                future.cancel()
                 logger.warning("Translation timed out for: %s", text[:50])
                 self._display.show_status("Translation timed out, skipping...")
             except Exception:

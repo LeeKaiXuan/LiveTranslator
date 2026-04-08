@@ -38,7 +38,11 @@ class GeminiTranslator(Translator):
         self._custom_prompt = custom_prompt
         self._primary_model = model
         self._current_model = model
-        self._client = genai.Client(api_key=api_key)
+        # timeout is in milliseconds for google-genai http_options
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options={"timeout": 10_000},
+        )
 
     def translate(
         self,

@@ -26,7 +26,7 @@ class OpenAITranslator(Translator):
         self._model = model
         self._template = template
         self._custom_prompt = custom_prompt
-        self._client = OpenAI(api_key=api_key)
+        self._client = OpenAI(api_key=api_key, timeout=10.0)
 
     def translate(
         self,
