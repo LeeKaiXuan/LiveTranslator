@@ -27,7 +27,7 @@ class OllamaTranslator(Translator):
         self._model = model
         self._template = template
         self._custom_prompt = custom_prompt
-        self._client = OpenAI(base_url=base_url, api_key="ollama")
+        self._client = OpenAI(base_url=base_url, api_key="ollama", timeout=10.0)
 
     def translate(
         self,
