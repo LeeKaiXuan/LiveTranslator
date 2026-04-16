@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -64,6 +65,7 @@ class TranslationResult:
     translation: str
     source_lang: str = "ja"
     target_lang: str = "zh-TW"
+    timestamp: float = field(default_factory=time.time)
 
     def is_empty(self) -> bool:
         return not self.translation.strip()

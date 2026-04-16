@@ -5,6 +5,7 @@ import logging
 import platform
 import tkinter as tk
 from collections import deque
+from datetime import datetime
 from typing import Optional
 
 from core.config import DisplayConfig
@@ -35,6 +36,7 @@ class SubtitleOverlay(Display):
         self._current_zh_label: Optional[tk.Label] = None
         self._current_ja_label: Optional[tk.Label] = None
         self._current_romaji_label: Optional[tk.Label] = None
+        self._current_ts_label: Optional[tk.Label] = None
         self._history_frame: Optional[tk.Frame] = None
         self._status_label: Optional[tk.Label] = None
         self._main_frame: Optional[tk.Frame] = None
@@ -106,7 +108,18 @@ class SubtitleOverlay(Display):
             justify=tk.LEFT,
             anchor=tk.W,
         )
-        self._current_romaji_label.pack(fill=tk.X, pady=(0, 5))
+        self._current_romaji_label.pack(fill=tk.X, pady=(0, 2))
+
+        # Timestamp for current translation (right-aligned)
+        self._current_ts_label = tk.Label(
+            self._main_frame,
+            text="",
+            font=("Arial", 9),
+            fg="#888888",
+            bg=c.color_background,
+            anchor=tk.E,
+        )
+        self._current_ts_label.pack(fill=tk.X, pady=(0, 2))
 
         # Separator
         separator = tk.Frame(self._main_frame, height=1, bg="#444444")
@@ -179,6 +192,8 @@ class SubtitleOverlay(Display):
                 bg=c.color_background,
                 wraplength=wrap,
             )
+        if self._current_ts_label:
+            self._current_ts_label.config(bg=c.color_background)
         if self._status_label:
             self._status_label.config(bg=c.color_background)
 
@@ -197,12 +212,17 @@ class SubtitleOverlay(Display):
             return
         self._root.after(0, self._update_translation, result)
 
+    @staticmethod
+    def _format_time(ts: float) -> str:
+        return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
+
     def _update_translation(self, result: TranslationResult) -> None:
         if self._current_zh_label is None:
             return
         self._current_zh_label.config(text=result.translation)
         self._current_ja_label.config(text=result.source)
         self._current_romaji_label.config(text=result.romaji)
+        self._current_ts_label.config(text=self._format_time(result.timestamp))
         self._status_label.config(text="")
         self._history.insert(0, result)
         # Keep a generous buffer (50) so expanding the window reveals older entries
@@ -231,6 +251,8 @@ class SubtitleOverlay(Display):
             self._current_ja_label.config(text="")
         if self._current_romaji_label:
             self._current_romaji_label.config(text="")
+        if self._current_ts_label:
+            self._current_ts_label.config(text="")
         if self._status_label:
             self._status_label.config(text="")
         self._history.clear()
@@ -262,16 +284,29 @@ class SubtitleOverlay(Display):
 
         # [0] is current, show [1:max_show+1] as history
         for entry in self._history[1: max_show + 1]:
+            # Row frame for timestamp + translation
+            row = tk.Frame(self._history_frame, bg=c.color_background)
+            row.pack(fill=tk.X, pady=(0, 1))
+
             tk.Label(
-                self._history_frame,
+                row,
+                text=self._format_time(entry.timestamp),
+                font=("Arial", c.font_size_romaji),
+                fg="#666666",
+                bg=c.color_background,
+                anchor=tk.W,
+            ).pack(side=tk.LEFT, padx=(0, 6))
+
+            tk.Label(
+                row,
                 text=entry.translation,
                 font=(c.font_family, c.font_size_source),
                 fg="#bbbbbb",
                 bg=c.color_background,
-                wraplength=wrap,
+                wraplength=wrap - 70,
                 justify=tk.LEFT,
                 anchor=tk.W,
-            ).pack(fill=tk.X, pady=(0, 1))
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
             tk.Label(
                 self._history_frame,
