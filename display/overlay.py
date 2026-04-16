@@ -31,6 +31,7 @@ class SubtitleOverlay(Display):
         self._base_history_count = config.history_count  # at default height
         self._root: Optional[tk.Tk] = None
         self._drag_data = {"x": 0, "y": 0, "mode": "move"}
+        self._scroll_offset = 0
 
         # UI elements
         self._current_zh_label: Optional[tk.Label] = None
@@ -68,6 +69,7 @@ class SubtitleOverlay(Display):
         root.bind("<B1-Motion>", self._on_drag)
         root.bind("<ButtonRelease-1>", self._on_drag_end)
         root.bind("<Button-3>", self._on_context_menu)
+        root.bind("<MouseWheel>", self._on_scroll)
 
         # Main container
         self._main_frame = tk.Frame(root, bg=c.color_background)
@@ -117,7 +119,7 @@ class SubtitleOverlay(Display):
             font=("Arial", 9),
             fg="#888888",
             bg=c.color_background,
-            anchor=tk.E,
+            anchor=tk.W,
         )
         self._current_ts_label.pack(fill=tk.X, pady=(0, 2))
 
@@ -224,10 +226,11 @@ class SubtitleOverlay(Display):
         self._current_romaji_label.config(text=result.romaji)
         self._current_ts_label.config(text=self._format_time(result.timestamp))
         self._status_label.config(text="")
+        self._scroll_offset = 0
         self._history.insert(0, result)
-        # Keep a generous buffer (50) so expanding the window reveals older entries
-        if len(self._history) > 50:
-            self._history = self._history[:50]
+        # Keep a generous buffer so there's meaningful content to scroll through
+        if len(self._history) > 200:
+            self._history = self._history[:200]
         self._rebuild_history()
 
     def show_status(self, message: str) -> None:
@@ -256,6 +259,7 @@ class SubtitleOverlay(Display):
         if self._status_label:
             self._status_label.config(text="")
         self._history.clear()
+        self._scroll_offset = 0
         self._rebuild_history()
 
     def _max_history(self) -> int:
@@ -272,6 +276,16 @@ class SubtitleOverlay(Display):
         count = max(1, available // entry_height)
         return count
 
+    def _on_scroll(self, event: tk.Event) -> None:
+        """Scroll history with mouse wheel. Down=older, Up=newer."""
+        max_show = self._max_history()
+        max_offset = max(0, len(self._history) - 1 - max_show)
+        if event.delta > 0:
+            self._scroll_offset = max(0, self._scroll_offset - 1)
+        else:
+            self._scroll_offset = min(max_offset, self._scroll_offset + 1)
+        self._rebuild_history()
+
     def _rebuild_history(self) -> None:
         if self._history_frame is None or self._root is None:
             return
@@ -279,11 +293,16 @@ class SubtitleOverlay(Display):
         wrap = self._root.winfo_width() - 40
         max_show = self._max_history()
 
+        # Clamp scroll offset
+        max_offset = max(0, len(self._history) - 1 - max_show)
+        self._scroll_offset = min(self._scroll_offset, max_offset)
+
         for widget in self._history_frame.winfo_children():
             widget.destroy()
 
-        # [0] is current, show [1:max_show+1] as history
-        for entry in self._history[1: max_show + 1]:
+        # [0] is current, show offset slice of history
+        start = 1 + self._scroll_offset
+        for entry in self._history[start: start + max_show]:
             # Row frame for timestamp + translation
             row = tk.Frame(self._history_frame, bg=c.color_background)
             row.pack(fill=tk.X, pady=(0, 1))
