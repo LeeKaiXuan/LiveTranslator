@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 
 from google import genai
@@ -20,8 +21,20 @@ FALLBACK_MODELS = [
     "gemini-2.0-flash-lite",
 ]
 
-MAX_RETRIES = 2
-RETRY_DELAY = 0.5  # seconds
+MAX_RETRIES = 3
+BACKOFF_BASE = 1.0  # seconds; exponential: base * 2**attempt + jitter
+BACKOFF_CAP = 8.0
+RETRYABLE_STATUSES = (429, 503, 504)
+
+
+def _get_status(err: Exception) -> int:
+    # google-genai exposes the HTTP code as `code` (not status_code)
+    return getattr(err, "code", 0) or 0
+
+
+def _backoff_sleep(attempt: int) -> float:
+    delay = min(BACKOFF_CAP, BACKOFF_BASE * (2 ** attempt))
+    return delay * (0.5 + random.random() * 0.5)  # 50–100% jitter
 
 
 class GeminiTranslator(Translator):
@@ -41,7 +54,7 @@ class GeminiTranslator(Translator):
         # timeout is in milliseconds for google-genai http_options
         self._client = genai.Client(
             api_key=api_key,
-            http_options={"timeout": 10_000},
+            http_options={"timeout": 30_000},
         )
 
     def translate(
@@ -102,27 +115,36 @@ class GeminiTranslator(Translator):
                         target_lang=target_lang,
                     )
 
-                except genai_errors.ServerError as e:
+                except (genai_errors.ServerError, genai_errors.ClientError) as e:
                     last_error = e
-                    status = getattr(e, "status_code", 0)
-                    if status in (503, 429) and attempt < MAX_RETRIES:
+                    status = _get_status(e)
+                    # 429 is a ClientError; 503/504 are ServerError. All are retryable.
+                    if status in RETRYABLE_STATUSES and attempt < MAX_RETRIES:
+                        delay = _backoff_sleep(attempt)
                         logger.warning(
-                            "Gemini %s returned %d, retry %d/%d...",
-                            model, status, attempt + 1, MAX_RETRIES,
+                            "Gemini %s returned %d, retry %d/%d in %.2fs...",
+                            model, status, attempt + 1, MAX_RETRIES, delay,
                         )
-                        time.sleep(RETRY_DELAY * (attempt + 1))
+                        time.sleep(delay)
                         continue
-                    # Exhausted retries for this model, try next
-                    logger.warning("Gemini model %s unavailable (%s), trying next...", model, status)
+                    # 4xx other than 429 (400/401/403/404) → don't retry, try next model
+                    logger.warning(
+                        "Gemini model %s failed (%s), trying next model...", model, status or e,
+                    )
                     break
-
-                except genai_errors.ClientError as e:
-                    last_error = e
-                    logger.error("Gemini client error: %s", e)
-                    break  # Don't retry client errors (404, 400, etc.)
 
                 except Exception as e:
                     last_error = e
+                    # httpx.TimeoutException and transient network errors → retry with backoff
+                    is_timeout = "Timeout" in type(e).__name__ or "timeout" in str(e).lower()
+                    if is_timeout and attempt < MAX_RETRIES:
+                        delay = _backoff_sleep(attempt)
+                        logger.warning(
+                            "Gemini %s timed out, retry %d/%d in %.2fs...",
+                            model, attempt + 1, MAX_RETRIES, delay,
+                        )
+                        time.sleep(delay)
+                        continue
                     logger.error("Gemini error: %s", e)
                     break
 

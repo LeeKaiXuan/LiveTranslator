@@ -60,7 +60,7 @@ def setup_logging(level: str = "INFO") -> None:
     root.addHandler(file_handler)
 
     # Suppress noisy loggers
-    for name in ("urllib3", "httpcore", "httpx", "PIL", "pystray"):
+    for name in ("urllib3", "httpcore", "httpx", "PIL", "pystray", "google_genai.models"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
     # Install global crash handlers
