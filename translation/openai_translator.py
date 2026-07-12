@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Callable, Optional
 
 from openai import OpenAI
 
@@ -34,8 +35,17 @@ class OpenAITranslator(Translator):
         source_lang: str = "ja",
         target_lang: str = "zh-TW",
         context: list[str] | None = None,
+        is_stale: Optional[Callable[[], bool]] = None,
     ) -> TranslationResult:
         romaji = to_romaji(text) if source_lang == "ja" else ""
+
+        # Skip if a newer STT result has already superseded this request
+        if is_stale and is_stale():
+            return TranslationResult(
+                source=text, romaji=romaji, translation="",
+                source_lang=source_lang, target_lang=target_lang,
+            )
+
         system_prompt = get_template(self._template, self._custom_prompt)
 
         messages = [{"role": "system", "content": system_prompt}]

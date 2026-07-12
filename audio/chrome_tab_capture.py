@@ -29,6 +29,7 @@ class ChromeTabCaptureSource(AudioSource):
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop_event: Optional[asyncio.Event] = None
         self._connected = False
+        self._client_ws = None  # the single active client connection
 
     def start(self) -> None:
         if self._active:
@@ -68,14 +69,27 @@ class ChromeTabCaptureSource(AudioSource):
             await self._stop_event.wait()
 
     async def _handle_client(self, websocket) -> None:
-        if self._connected:
+        # Only one client may feed audio at a time. The newest connection
+        # wins (extension reload/reconnect); actually close the old one and
+        # drop its buffered audio so two streams never interleave.
+        old = self._client_ws
+        if old is not None:
             logger.warning("New WebSocket client connected, closing previous")
+            try:
+                await old.close()
+            except Exception:
+                pass
+        self._client_ws = websocket
+        with self._lock:
+            self._buffer.clear()
         self._connected = True
         logger.info("Chrome extension connected")
         try:
             async for message in websocket:
                 if not self._active:
                     break
+                if self._client_ws is not websocket:
+                    break  # superseded by a newer client
                 if isinstance(message, bytes) and len(message) > 0:
                     converted = _convert_48k_stereo_f32_to_16k_mono_i16(message)
                     if len(converted) > 0:
@@ -85,8 +99,10 @@ class ChromeTabCaptureSource(AudioSource):
             if self._active:
                 logger.warning("WebSocket client disconnected")
         finally:
-            self._connected = False
-            logger.info("Chrome extension disconnected")
+            if self._client_ws is websocket:
+                self._client_ws = None
+                self._connected = False
+                logger.info("Chrome extension disconnected")
 
     def read_chunk(self, num_samples: int = 4800) -> Optional[bytes]:
         with self._lock:
@@ -107,6 +123,7 @@ class ChromeTabCaptureSource(AudioSource):
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._connected = False
+        self._client_ws = None
         self._thread = None
         self._stop_event = None
         logger.info("ChromeTabCapture stopped")

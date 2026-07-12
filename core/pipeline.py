@@ -4,8 +4,8 @@ import logging
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-from typing import Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, Optional
 
 from audio.base import AudioSource
 from audio.device_manager import create_audio_source
@@ -19,24 +19,28 @@ from translation.base import Translator
 logger = logging.getLogger(__name__)
 
 
+def _create_faster_whisper(config: AppConfig) -> STTEngine:
+    from stt.faster_whisper_stt import FasterWhisperSTT
+    sc = config.stt
+    return FasterWhisperSTT(
+        model_size=sc.model_size,
+        language=sc.language,
+        chunk_duration=sc.chunk_duration,
+        beam_size=sc.beam_size,
+        vad_threshold=sc.vad_threshold,
+        vad_min_speech_ms=sc.vad_min_speech_ms,
+        vad_min_silence_ms=sc.vad_min_silence_ms,
+        vad_speech_pad_ms=sc.vad_speech_pad_ms,
+        no_speech_threshold=sc.no_speech_threshold,
+    )
+
+
 def create_stt_engine(config: AppConfig) -> STTEngine:
     """Factory: create STT engine based on config."""
     from core.types import STTEngineType
 
     if config.stt.engine == STTEngineType.FASTER_WHISPER:
-        from stt.faster_whisper_stt import FasterWhisperSTT
-        sc = config.stt
-        return FasterWhisperSTT(
-            model_size=sc.model_size,
-            language=sc.language,
-            chunk_duration=sc.chunk_duration,
-            beam_size=sc.beam_size,
-            vad_threshold=sc.vad_threshold,
-            vad_min_speech_ms=sc.vad_min_speech_ms,
-            vad_min_silence_ms=sc.vad_min_silence_ms,
-            vad_speech_pad_ms=sc.vad_speech_pad_ms,
-            no_speech_threshold=sc.no_speech_threshold,
-        )
+        return _create_faster_whisper(config)
     elif config.stt.engine == STTEngineType.GOOGLE:
         from stt.google_stt import GoogleSTT
         lang = config.stt.language
@@ -45,19 +49,7 @@ def create_stt_engine(config: AppConfig) -> STTEngine:
         return GoogleSTT(language=lang)
     elif config.stt.engine == STTEngineType.VOSK:
         logger.warning("VOSK not yet implemented, falling back to faster-whisper")
-        from stt.faster_whisper_stt import FasterWhisperSTT
-        sc = config.stt
-        return FasterWhisperSTT(
-            model_size=sc.model_size,
-            language=sc.language,
-            chunk_duration=sc.chunk_duration,
-            beam_size=sc.beam_size,
-            vad_threshold=sc.vad_threshold,
-            vad_min_speech_ms=sc.vad_min_speech_ms,
-            vad_min_silence_ms=sc.vad_min_silence_ms,
-            vad_speech_pad_ms=sc.vad_speech_pad_ms,
-            no_speech_threshold=sc.no_speech_threshold,
-        )
+        return _create_faster_whisper(config)
     else:
         raise ValueError(f"Unknown STT engine: {config.stt.engine}")
 
@@ -115,6 +107,8 @@ class Pipeline:
         self._context: deque[str] = deque(maxlen=config.translation.context_window)
         self._audio_thread: Optional[threading.Thread] = None
         self._translation_executor: Optional[ThreadPoolExecutor] = None
+        # Generation counter: incremented on each STT result, used to skip stale translations
+        self._translate_gen = 0
 
     @property
     def is_paused(self) -> bool:
@@ -206,6 +200,14 @@ class Pipeline:
         self._display.show_status("Listening...")
         logger.info("Pipeline started")
 
+    def request_stop(self) -> None:
+        """Signal all loops to stop without blocking. A full stop() may follow.
+
+        Safe to call from any thread; used to force-stop a pipeline whose
+        stop() will run in an isolated thread (native-crash containment).
+        """
+        self._active = False
+
     def stop(self) -> None:
         """Stop all pipeline components. Never hangs — all joins have timeouts."""
         logger.info("Stopping pipeline...")
@@ -287,7 +289,11 @@ class Pipeline:
                 time.sleep(0.01)
 
     def _on_stt_result(self, result: STTResult) -> None:
-        """Handle STT result: translate and display."""
+        """Handle STT result: dispatch translation and return immediately.
+
+        Called from the STT processing thread — must not block, or
+        transcription stalls and audio latency drifts.
+        """
         if not self._active or self._paused:
             return
 
@@ -312,24 +318,72 @@ class Pipeline:
             self._bus.emit(EventType.POST_TRANSLATE, tr)
             return
 
-        # Submit translation with timeout
-        if self._translation_executor and self._translator:
-            future = self._translation_executor.submit(
-                self._translator.translate,
+        if self._translation_executor is None or self._translator is None:
+            return
+
+        # Capture current generation so stale results can be discarded
+        self._translate_gen += 1
+        gen = self._translate_gen
+
+        def _is_stale() -> bool:
+            return self._translate_gen > gen
+
+        try:
+            self._translation_executor.submit(
+                self._translate_and_display,
+                self._translator, text, list(self._context), _is_stale,
+            )
+        except RuntimeError:
+            pass  # Executor shut down during pipeline stop
+
+    def _translate_and_display(
+        self,
+        translator: Translator,
+        text: str,
+        context: list[str],
+        is_stale: Callable[[], bool],
+    ) -> None:
+        """Executor worker: translate, then display unless stale or expired."""
+        timeout = self._config.translation.timeout
+        done = threading.Event()
+
+        # Surface a status message if the backend is still busy past the
+        # deadline; the late result itself is discarded on arrival below.
+        def _on_timeout() -> None:
+            if not done.is_set() and self._active and not is_stale():
+                logger.warning("Translation timed out for: %s", text[:50])
+                self._display.show_status("Translation timed out, skipping...")
+
+        timer = threading.Timer(timeout, _on_timeout)
+        timer.daemon = True
+        timer.start()
+
+        start = time.monotonic()
+        try:
+            tr = translator.translate(
                 text,
                 self._config.stt.language,
                 self._config.translation.target_lang,
-                list(self._context),
+                context,
+                is_stale=is_stale,
             )
-            try:
-                tr = future.result(timeout=self._config.translation.timeout)
-                self._context.append(tr.translation)
-                self._display.show_translation(tr)
-                self._bus.emit(EventType.POST_TRANSLATE, tr)
-            except FuturesTimeoutError:
-                future.cancel()
-                logger.warning("Translation timed out for: %s", text[:50])
-                self._display.show_status("Translation timed out, skipping...")
-            except Exception:
-                logger.exception("Translation failed")
+        except Exception:
+            logger.exception("Translation failed")
+            if self._active:
                 self._display.show_status("Translation error")
+            return
+        finally:
+            done.set()
+            timer.cancel()
+
+        if not self._active:
+            return
+        if time.monotonic() - start > timeout:
+            logger.debug("Discarding late translation for: %s", text[:50])
+            return
+        if is_stale() or not tr.translation:
+            logger.debug("Skipping stale/empty translation for: %s", text[:50])
+            return
+        self._context.append(tr.translation)
+        self._display.show_translation(tr)
+        self._bus.emit(EventType.POST_TRANSLATE, tr)

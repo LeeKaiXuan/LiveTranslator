@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import threading
-import time
 import tkinter as tk
 from typing import Optional
 
 from core.config import AppConfig, load_config, save_config
 from core.events import EventBus, EventType
 from core.pipeline import Pipeline
+from core.pipeline_manager import PipelineManager
 from core.types import AppState, AudioSourceType
 from display.overlay import SubtitleOverlay
 from plugins.loader import load_plugins
@@ -27,15 +26,19 @@ class Application:
     def __init__(self) -> None:
         self._config: Optional[AppConfig] = None
         self._bus = EventBus()
-        self._pipeline: Optional[Pipeline] = None
+        self._pipeline_mgr: Optional[PipelineManager] = None
         self._overlay: Optional[SubtitleOverlay] = None
         self._tray: Optional[SystemTray] = None
         self._hotkeys: Optional[HotkeyManager] = None
         self._root: Optional[tk.Tk] = None
         self._settings_window: Optional[SettingsWindow] = None
         self._overlay_visible = True
-        self._restart_lock = threading.Lock()
-        self._restart_deadline: float = 0.0
+        self._config_before_edit: Optional[AppConfig] = None
+        self._quitting = False
+
+    @property
+    def _pipeline(self) -> Optional[Pipeline]:
+        return self._pipeline_mgr.pipeline if self._pipeline_mgr else None
 
     def run(self) -> None:
         """Main entry point. Load config, build UI, start pipeline."""
@@ -64,12 +67,9 @@ class Application:
         )
         self._overlay.build(self._root)
 
-        # Create pipeline
-        self._pipeline = Pipeline(
-            config=self._config,
-            event_bus=self._bus,
-            display=self._overlay,
-        )
+        # Create pipeline (managed: settings-driven restarts, crash containment)
+        self._pipeline_mgr = PipelineManager(event_bus=self._bus, display=self._overlay)
+        self._pipeline_mgr.create(self._config)
 
         # Setup system tray
         self._tray = SystemTray(
@@ -123,12 +123,8 @@ class Application:
 
         def _start():
             try:
-                if self._pipeline:
-                    reused = getattr(self, "_reused_audio_source", None)
-                    self._reused_audio_source = None
-                    reused_stt = getattr(self, "_reused_stt_engine", None)
-                    self._reused_stt_engine = None
-                    self._pipeline.start(audio_source=reused, stt_engine=reused_stt)
+                if self._pipeline_mgr:
+                    self._pipeline_mgr.start()
             except Exception as e:
                 logger.exception("Failed to start pipeline")
                 if self._overlay:
@@ -188,7 +184,7 @@ class Application:
 
     def _on_settings_saved(self, new_config: AppConfig) -> None:
         try:
-            old_config = getattr(self, "_config_before_edit", None) or new_config
+            old_config = self._config_before_edit or new_config
             self._config = new_config
             logger.info("Configuration updated")
 
@@ -211,83 +207,24 @@ class Application:
             if self._overlay:
                 self._overlay.show_status("Restarting pipeline...")
 
+            def _on_ready() -> None:
+                # Schedule start on main thread
+                if self._root:
+                    self._root.after(300, self._start_pipeline)
+
+            def _on_error(e: Exception) -> None:
+                if self._overlay:
+                    self._overlay.show_status(f"Restart error: {e}")
+
             # Restart pipeline in background to avoid blocking the UI
-            now = time.monotonic()
-            if not self._restart_lock.acquire(blocking=False):
-                if now < self._restart_deadline:
-                    logger.warning("Pipeline restart already in progress, skipping")
-                    return
-                else:
-                    # Previous restart exceeded deadline (possible native crash
-                    # that skipped the finally block).  Replace the stale lock.
-                    logger.warning("Previous restart exceeded deadline, forcing lock recovery")
-                    self._restart_lock = threading.Lock()
-                    self._restart_lock.acquire()
-            self._restart_deadline = now + 60.0
-
-            def _restart():
-                try:
-                    old_pipeline = self._pipeline
-                    reused_source = None
-                    reused_stt = None
-
-                    # If audio config unchanged, keep the audio source alive
-                    # (preserves Chrome tab WebSocket connection, etc.)
-                    if not audio_changed and old_pipeline:
-                        reused_source = old_pipeline.detach_audio_source()
-                        if reused_source:
-                            logger.info("Audio config unchanged, reusing audio source")
-
-                    # If STT config unchanged, keep the STT engine alive
-                    # (avoids expensive CUDA model reload and potential segfaults)
-                    if not stt_changed and old_pipeline:
-                        reused_stt = old_pipeline.detach_stt_engine()
-                        if reused_stt:
-                            logger.info("STT config unchanged, reusing STT engine")
-
-                    # Stop old pipeline in an isolated daemon thread so a native
-                    # crash (e.g. CUDA segfault) doesn't kill the restart thread.
-                    if old_pipeline:
-                        old_pipeline._active = False  # Force-signal stop
-                        # Flush logs so diagnostic context is on disk before
-                        # entering potentially dangerous native destructor path
-                        for handler in logging.getLogger().handlers:
-                            handler.flush()
-
-                        def _do_stop():
-                            try:
-                                old_pipeline.stop()
-                            except Exception:
-                                logger.warning("Error stopping old pipeline")
-
-                        stop_thread = threading.Thread(target=_do_stop, daemon=True)
-                        stop_thread.start()
-                        stop_thread.join(timeout=15.0)
-                        if stop_thread.is_alive():
-                            logger.warning("Old pipeline stop timed out, continuing with new pipeline")
-
-                    # Create new pipeline, assign before scheduling start
-                    new_pipeline = Pipeline(
-                        config=new_config,
-                        event_bus=self._bus,
-                        display=self._overlay,
-                    )
-                    self._pipeline = new_pipeline
-                    self._reused_audio_source = reused_source
-                    self._reused_stt_engine = reused_stt
-                    # Schedule start on main thread
-                    if self._root:
-                        self._root.after(300, self._start_pipeline)
-                except Exception as e:
-                    logger.exception("Failed to restart pipeline after settings change")
-                    self._pipeline = None
-                    self._reused_audio_source = None
-                    if self._overlay:
-                        self._overlay.show_status(f"Restart error: {e}")
-                finally:
-                    self._restart_lock.release()
-
-            threading.Thread(target=_restart, daemon=True).start()
+            if self._pipeline_mgr:
+                self._pipeline_mgr.restart_async(
+                    new_config,
+                    audio_changed=audio_changed,
+                    stt_changed=stt_changed,
+                    on_ready=_on_ready,
+                    on_error=_on_error,
+                )
 
         except Exception:
             logger.exception("Error applying settings")
@@ -323,13 +260,13 @@ class Application:
         menu.tk_popup(event.x_root, event.y_root)
 
     def _quit(self) -> None:
-        if getattr(self, "_quitting", False):
+        if self._quitting:
             return
         self._quitting = True
         logger.info("Shutting down...")
         try:
-            if self._pipeline:
-                self._pipeline.stop()
+            if self._pipeline_mgr:
+                self._pipeline_mgr.stop()
         except Exception:
             pass
         try:
