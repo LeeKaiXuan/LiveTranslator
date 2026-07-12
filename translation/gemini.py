@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import random
 import time
+from typing import Callable, Optional
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -38,7 +40,12 @@ def _backoff_sleep(attempt: int) -> float:
 
 
 class GeminiTranslator(Translator):
-    """Translation via Google Gemini API (new google-genai SDK)."""
+    """Translation via Google Gemini API (new google-genai SDK).
+
+    Supports multiple API keys (comma-separated) with round-robin rotation
+    to distribute load and reduce 503 errors. The configured model is always
+    tried first; fallback models are only used transiently when it errors.
+    """
 
     def __init__(
         self,
@@ -50,12 +57,19 @@ class GeminiTranslator(Translator):
         self._template = template
         self._custom_prompt = custom_prompt
         self._primary_model = model
-        self._current_model = model
-        # timeout is in milliseconds for google-genai http_options
-        self._client = genai.Client(
-            api_key=api_key,
-            http_options={"timeout": 30_000},
-        )
+
+        # Support multiple API keys (comma or semicolon separated)
+        raw_keys = [k.strip() for k in api_key.replace(";", ",").split(",") if k.strip()]
+        if not raw_keys:
+            raw_keys = [api_key]  # fallback to original even if empty
+        self._api_keys = raw_keys
+        self._clients = [
+            genai.Client(api_key=k, http_options={"timeout": 30_000})
+            for k in self._api_keys
+        ]
+        # Round-robin iterator over clients
+        self._client_cycle = itertools.cycle(range(len(self._clients)))
+        logger.info("GeminiTranslator initialized with %d API key(s)", len(self._api_keys))
 
     def translate(
         self,
@@ -63,8 +77,17 @@ class GeminiTranslator(Translator):
         source_lang: str = "ja",
         target_lang: str = "zh-TW",
         context: list[str] | None = None,
+        is_stale: Optional[Callable[[], bool]] = None,
     ) -> TranslationResult:
         romaji = to_romaji(text) if source_lang == "ja" else ""
+
+        # Early exit: skip if a newer STT result has already arrived
+        if is_stale and is_stale():
+            return TranslationResult(
+                source=text, romaji=romaji, translation="",
+                source_lang=source_lang, target_lang=target_lang,
+            )
+
         system_prompt = get_template(self._template, self._custom_prompt)
 
         prompt_parts = [system_prompt]
@@ -73,27 +96,36 @@ class GeminiTranslator(Translator):
         prompt_parts.append(f"Translate: {text}")
         contents = "\n".join(prompt_parts)
 
-        # Try current model with retries, then fallback models
-        models_to_try = [self._current_model]
+        # Always start from the configured model; fall back only on error.
+        models_to_try = [self._primary_model]
         for fb in FALLBACK_MODELS:
-            if fb != self._current_model:
+            if fb != self._primary_model:
                 models_to_try.append(fb)
 
         last_error = None
         for model in models_to_try:
             for attempt in range(MAX_RETRIES + 1):
+                # Check staleness before each attempt
+                if is_stale and is_stale():
+                    return TranslationResult(
+                        source=text, romaji=romaji, translation="",
+                        source_lang=source_lang, target_lang=target_lang,
+                    )
                 try:
-                    response = self._client.models.generate_content(
+                    # Round-robin across API keys/clients
+                    client_idx = next(self._client_cycle)
+                    client = self._clients[client_idx]
+                    response = client.models.generate_content(
                         model=model,
                         contents=contents,
                     )
                     content = response.text or ""
                     parsed = extract_json(content)
 
-                    # If we switched models, remember it
-                    if model != self._current_model:
-                        logger.info("Switched to fallback model: %s", model)
-                        self._current_model = model
+                    # Note transient fallback use, but don't persist it:
+                    # the next call starts from the configured model again.
+                    if model != self._primary_model:
+                        logger.info("Used fallback model this call: %s", model)
 
                     if parsed:
                         zh = parsed.get("zh", content)
@@ -168,7 +200,8 @@ class GeminiTranslator(Translator):
         import time
         for attempt in range(3):
             try:
-                list(self._client.models.list(config={"page_size": 1}))
+                # Use first client for availability check
+                list(self._clients[0].models.list(config={"page_size": 1}))
                 return True
             except Exception as e:
                 logger.warning("Gemini availability check failed (attempt %d/3): %s", attempt + 1, e)

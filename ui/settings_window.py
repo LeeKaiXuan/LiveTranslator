@@ -405,8 +405,9 @@ class SettingsWindow:
 
         ttk.Label(gemini_frame, text="API Key:").grid(row=0, column=0, sticky=tk.W, pady=2)
         self._gemini_key_var = tk.StringVar(value=self._config.translation.gemini_api_key)
-        ttk.Entry(gemini_frame, textvariable=self._gemini_key_var, width=40, show="*").grid(
-            row=0, column=1, columnspan=3, sticky=tk.W, pady=2, padx=5)
+        gemini_key_entry = ttk.Entry(gemini_frame, textvariable=self._gemini_key_var, width=40, show="*")
+        gemini_key_entry.grid(row=0, column=1, columnspan=3, sticky=tk.W, pady=2, padx=5)
+        tip(gemini_key_entry, "Paste one or more API keys separated by commas.\nMultiple keys spread rate limits across quotas,\nreducing 503 errors.")
 
         ttk.Label(gemini_frame, text="Model:").grid(row=1, column=0, sticky=tk.W, pady=2)
         gemini_model_row = ttk.Frame(gemini_frame)
