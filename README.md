@@ -26,7 +26,7 @@ Then choose a translator:
 | **Gemini** (cloud) | Create a key in [Google AI Studio](https://aistudio.google.com/apikey) |
 | **OpenAI** (cloud) | Create a key on the [OpenAI Platform](https://platform.openai.com/api-keys) |
 
-> API keys are stored as plain text in the `config*.yaml` files. Don't share those files.
+> API keys are stored as plain text in `api_keys.secret.yaml`. Don't share that file.
 
 <details>
 <summary><b>Best for Japanese: Haas + Hy-MT3</b> (free, local, about 3.4 GB of VRAM)</summary>

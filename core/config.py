@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -12,6 +13,11 @@ from core.types import AudioSourceType, STTEngineType, TranslationBackend
 logger = logging.getLogger(__name__)
 
 CONFIG_FILE = Path("config.yaml")
+
+# API keys are kept out of the config files, in one file beside them whose name
+# says what it holds. It has a section per config: config.yaml: {gemini_api_key: ...}
+API_KEYS_FILE = "api_keys.secret.yaml"
+_API_KEYS = ("gemini_api_key", "openai_api_key")  # fields of TranslationConfig
 
 # Active config path — overridable via --config so multiple instances can
 # run with separate settings (e.g. dual-stream translation).
@@ -41,7 +47,6 @@ class STTConfig(BaseModel):
     engine: STTEngineType = STTEngineType.FASTER_WHISPER
     language: str = "ja"
     model_size: str = "large-v3"
-    api_key: str = ""
     # Whisper parameters
     beam_size: int = 5
     # Haas parameters (paths are relative to the project folder)
@@ -69,6 +74,7 @@ class TranslationConfig(BaseModel):
     context_window: int = 3
     timeout: float = 5.0
     ollama_url: str = "http://127.0.0.1:11434/v1"
+    # Stored in API_KEYS_FILE
     gemini_api_key: str = ""
     openai_api_key: str = ""
 
@@ -123,13 +129,69 @@ class AppConfig(BaseModel):
     glossary: str = ""
 
 
+def _read_yaml(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def _read_all_keys(config_path: Path) -> dict[str, dict[str, str]]:
+    path = config_path.parent / API_KEYS_FILE
+    if not path.exists():
+        return {}
+    try:
+        return _read_yaml(path)
+    except yaml.YAMLError:
+        # The original error quotes the file, and would put keys in the logs
+        raise ValueError(f"{path.name} is not valid YAML") from None
+
+
+def _save_keys(keys: dict[str, str], config_path: Path) -> None:
+    sections = _read_all_keys(config_path)
+    if sections.get(config_path.name, {}) == keys:
+        return
+    if keys:
+        sections[config_path.name] = keys
+    else:
+        del sections[config_path.name]
+    path = config_path.parent / API_KEYS_FILE
+    # Replaced in one step, so other processes never read half a file
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        "# SECRET: the API keys of LiveTranslator. Do not open, share or commit this file.\n"
+        + yaml.dump(sections, allow_unicode=True),
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
+def read_config(path: Path) -> AppConfig:
+    """Like load_config, but raises on a broken file instead of using defaults,
+    so that saving afterwards can't wipe the user's settings."""
+    config = AppConfig(**_read_yaml(path))
+    for name, key in _read_all_keys(path).get(path.name, {}).items():
+        # A key in the config file itself is from an older version, or was
+        # just entered by hand; move_api_keys() will move it
+        if name in _API_KEYS and not getattr(config.translation, name):
+            setattr(config.translation, name, key)
+    return config
+
+
+def move_api_keys(path: Path) -> None:
+    """Move API keys out of a config file, where older versions kept them."""
+    if not path.exists():
+        return
+    try:
+        translation = _read_yaml(path).get("translation") or {}
+        if any(name in translation for name in _API_KEYS):
+            save_config(read_config(path), path)
+    except Exception:  # a broken file is reported when it is used
+        logger.exception("Failed to move the API keys out of %s", path)
+
+
 def load_config(path: Optional[Path] = None) -> AppConfig:
     path = path or _config_path
     if path.exists():
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-            if data:
-                return AppConfig(**data)
+            return read_config(path)
         except Exception:
             logger.exception("Failed to load config from %s, using defaults", path)
     return AppConfig()
@@ -139,6 +201,9 @@ def save_config(config: AppConfig, path: Optional[Path] = None) -> None:
     path = path or _config_path
     try:
         data = config.model_dump(mode="json")
+        keys = {name: data["translation"].pop(name) for name in _API_KEYS}
+        # Before the config, so that moved keys are never in neither file
+        _save_keys({name: key for name, key in keys.items() if key}, path)
         path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True), encoding="utf-8")
         logger.info("Config saved to %s", path)
     except Exception:

@@ -34,7 +34,7 @@ def main() -> None:
         instance = Path(args.config).stem
 
     # Two processes on one config would fight over its port and log files
-    from core.config import get_config_path
+    from core.config import get_config_path, move_api_keys
     from core.instance import RELOAD, STOP, claim, listen
     if not claim(get_config_path()):
         sys.exit(f"LiveTranslator is already running with {get_config_path()}")
@@ -45,6 +45,7 @@ def main() -> None:
     import logging
     logger = logging.getLogger(__name__)
     logger.info("LiveTranslator %s", VERSION)
+    move_api_keys(get_config_path())
 
     try:
         from core.app import Application

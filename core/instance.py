@@ -17,9 +17,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, Optional
 
-import yaml
-
-from core.config import AppConfig, save_config
+from core.config import AppConfig, read_config, save_config
 from core.types import AudioSourceType
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -120,12 +118,6 @@ def list_configs(root: Path = ROOT) -> list[Path]:
     return sorted(
         root.glob("config*.yaml"), key=lambda p: (p.name != DEFAULT_CONFIG, p.name.lower())
     )
-
-
-def read_config(path: Path) -> AppConfig:
-    """Like load_config, but raises on a broken file instead of using defaults,
-    so that saving afterwards can't wipe the user's settings."""
-    return AppConfig(**(yaml.safe_load(path.read_text(encoding="utf-8")) or {}))
 
 
 def create_config(
