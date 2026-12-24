@@ -1,4 +1,4 @@
-# LiveTranslator V2
+# LiveTranslator
 
 Live subtitles in Traditional Chinese for anything your Windows PC plays: streams, videos, meetings, games.
 
@@ -26,7 +26,7 @@ Then choose a translator:
 | **Gemini** (cloud) | Create a key in [Google AI Studio](https://aistudio.google.com/apikey) |
 | **OpenAI** (cloud) | Create a key on the [OpenAI Platform](https://platform.openai.com/api-keys) |
 
-> API keys are stored as plain text in the `config*.yaml` files. Don't share those files.
+> API keys are stored as plain text in `api_keys.secret.yaml`. Don't share that file.
 
 <details>
 <summary><b>Best for Japanese: Haas + Hy-MT3</b> (free, local, about 3.4 GB of VRAM)</summary>
@@ -110,6 +110,12 @@ Closing the launcher leaves the subtitles running. To start a config without it,
 | Clicks go through the subtitles | Press `Ctrl+Shift+X` |
 
 Still stuck? [Open an issue](https://github.com/LeeKaiXuan/LiveTranslator/issues/new) with the steps to reproduce it and the newest files from the `logs` folder. Remove anything private from them first.
+
+## Versions
+
+`main` always holds the [latest release](https://github.com/LeeKaiXuan/LiveTranslator/releases/latest). To update, run `git pull` and then `pip install -r requirements.txt`. `python main.py --version` shows which one you have.
+
+To change the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

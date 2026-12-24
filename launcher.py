@@ -14,7 +14,7 @@ from tkinter import messagebox, ttk
 from typing import Optional
 
 from core import instance
-from core.config import AppConfig, save_config
+from core.config import AppConfig, move_api_keys, read_config, save_config
 from core.types import AudioSourceType
 from ui import theme
 from ui.settings_panel import SettingsPanel, describe_audio, merge
@@ -188,7 +188,7 @@ class Launcher:
             stat = path.stat()
             stamp = (stat.st_mtime_ns, stat.st_size)
             if path not in self._read_cache or self._read_cache[path][0] != stamp:
-                self._read_cache[path] = (stamp, instance.read_config(path))
+                self._read_cache[path] = (stamp, read_config(path))
             return self._read_cache[path][1]
         except Exception:  # broken YAML, invalid values, file being written
             return None
@@ -458,6 +458,8 @@ def main() -> None:
     instance.listen(instance.LAUNCHER, instance.SHOW)
     if not instance.list_configs():  # first run
         save_config(AppConfig(), instance.ROOT / instance.DEFAULT_CONFIG)
+    for path in instance.list_configs():
+        move_api_keys(path)
 
     theme.use_real_pixels()
     root = tk.Tk()

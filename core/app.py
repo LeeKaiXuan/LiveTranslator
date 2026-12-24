@@ -6,9 +6,9 @@ import threading
 import tkinter as tk
 from typing import Optional
 
-from core.config import AppConfig, get_config_path, load_config, save_config
+from core.config import AppConfig, get_config_path, load_config, read_config, save_config
 from core.events import EventBus, EventType
-from core.instance import RELOAD, STOP, open_launcher, read_config, received
+from core.instance import RELOAD, STOP, open_launcher, received
 from core.pipeline import Pipeline
 from core.pipeline_manager import PipelineManager
 from core.types import AppState, AudioSourceType, STTEngineType
