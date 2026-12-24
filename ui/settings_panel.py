@@ -10,7 +10,11 @@ from core.config import AppConfig
 from core.types import AudioSourceType, STTEngineType, TranslationBackend
 from stt import get_supported_languages, get_available_models
 from stt.base import ALL_LANGUAGES
-from ui.tooltip import tip
+from translation.hy_mt import is_hy_mt
+from ui import theme
+from ui.theme import px
+from ui.widgets import FieldBox, ScrollPage, SectionTabs, SubtitlePreview, wrap
+from utils.glossary import parse_glossary
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +42,43 @@ def merge(config: AppConfig, changes: dict) -> AppConfig:
     return AppConfig(**data)
 
 
+# (title, description) of each choice
+AUDIO_SOURCES = {
+    AudioSourceType.CHROME_TAB.value: (
+        "Chrome tab", "One browser tab, through the Chrome extension"),
+    AudioSourceType.PROCESS.value: ("One program", "Only the program you choose"),
+    AudioSourceType.WASAPI_LOOPBACK.value: ("All system audio", "Everything this PC plays"),
+    AudioSourceType.STEREO_MIX.value: ("Stereo Mix", "Older method, needs a Stereo Mix device"),
+}
+ENGINES = {
+    STTEngineType.HAAS.value: (
+        "Haas", "Japanese only. Runs on this PC, fast, about 0.7 GB of VRAM"),
+    STTEngineType.FASTER_WHISPER.value: (
+        "Whisper", "Many languages. Runs on this PC, about 4 GB of VRAM for large-v3"),
+    STTEngineType.GOOGLE.value: ("Google", "Cloud service with rate limits"),
+    STTEngineType.VOSK.value: ("Vosk", "Not available yet"),
+}
+BACKENDS = {
+    TranslationBackend.OLLAMA.value: ("Ollama", "Free, runs on this PC"),
+    TranslationBackend.GEMINI.value: ("Gemini", "Google's cloud service, needs an API key"),
+    TranslationBackend.OPENAI.value: ("OpenAI", "Cloud service, needs an API key"),
+}
+
+
+def describe_audio(source: str, port: Any) -> str:
+    title = AUDIO_SOURCES.get(source, (source,))[0]
+    return f"{title} :{port}" if source == AudioSourceType.CHROME_TAB.value else title
+
+
 class SettingsPanel(ttk.Frame):
-    """Tabbed form for editing a config. Saving it is up to the owner."""
+    """Form for editing a config, in tabs. Saving it is up to the owner."""
 
     def __init__(self, parent: tk.Misc, config: AppConfig) -> None:
         super().__init__(parent)
         self._config = config
         self._build()
         self._unchanged = self._collect()
+        self.show_values()
 
     @property
     def config(self) -> AppConfig:
@@ -68,282 +101,290 @@ class SettingsPanel(ttk.Frame):
 
     @property
     def tab(self) -> int:
-        return self._notebook.index("current")
+        return self._tabs.current
 
     @tab.setter
     def tab(self, index: int) -> None:
-        self._notebook.select(index)
+        self._tabs.select(index)
+
+    def show_values(self) -> None:
+        """Update what the tabs say about the values in the form."""
+        self._tabs.set_values([
+            self._describe_source(),
+            self._describe_recognition(),
+            {
+                TranslationBackend.OLLAMA.value: self._ollama_model_var,
+                TranslationBackend.GEMINI.value: self._gemini_model_var,
+                TranslationBackend.OPENAI.value: self._openai_model_var,
+            }[self._trans_backend_var.get()].get(),
+            self._describe_vocabulary(),
+            f"{self._read(self._font_size_var)} pt, {self._opacity_var.get():.0%}",
+            "On" if self._hk_enabled_var.get() else "Off",
+        ])
+
+    @staticmethod
+    def _read(var: tk.Variable) -> Any:
+        try:
+            return var.get()
+        except tk.TclError:  # a number field being edited
+            return "?"
+
+    def _describe_source(self) -> str:
+        source = self._audio_source_var.get()
+        if source == AudioSourceType.PROCESS.value:
+            selection = self._process_listbox.curselection()
+            if selection and self._processes:
+                return self._processes[selection[0]].name
+        return describe_audio(source, self._read(self._ws_port_var))
+
+    def _describe_recognition(self) -> str:
+        engine = self._stt_engine_var.get()
+        return f"{ENGINES[engine][0]}, {self._language_display_var.get().split(' - ')[-1]}"
+
+    def _describe_vocabulary(self) -> str:
+        count = len(parse_glossary(self._glossary_text.get("1.0", tk.END)))
+        return "Empty" if not count else "1 term" if count == 1 else f"{count} terms"
+
+    # -- layout ---------------------------------------------------------------
 
     def _build(self) -> None:
-        notebook = self._notebook = ttk.Notebook(self)
-        notebook.pack(fill=tk.BOTH, expand=True)
+        sections = {
+            "Audio": self._build_audio_tab,
+            "Recognition": self._build_stt_tab,
+            "Translation": self._build_translation_tab,
+            "Vocabulary": self._build_vocabulary_tab,
+            "Subtitles": self._build_display_tab,
+            "Hotkeys": self._build_hotkey_tab,
+        }
+        self._pages: list[ttk.Frame] = []
+        self._tabs = SectionTabs(self, list(sections), self._show_page)
+        self._tabs.pack(fill=tk.X, padx=(0, px(16)))
+        area = ttk.Frame(self)
+        area.pack(fill=tk.BOTH, expand=True, pady=(px(4), 0))
+        area.columnconfigure(0, weight=1)
+        area.rowconfigure(0, weight=1)
+        for title, build in sections.items():
+            if title == "Vocabulary":  # its text box fills the page and scrolls itself
+                page = ttk.Frame(area, padding=(0, 0, px(16), 0))
+                build(page)
+            else:
+                page = ScrollPage(area)
+                page.body.columnconfigure(0, weight=1)
+                build(page.body)
+                page.bind_wheel()
+            self._pages.append(page)
+        self._show_page(0)
 
-        # Audio tab
-        audio_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(audio_frame, text="Audio")
-        self._build_audio_tab(audio_frame)
+    def _show_page(self, index: int) -> None:
+        # The others are not laid out until they are shown, which takes a while
+        for page in self._pages:
+            page.grid_forget()
+        self._pages[index].grid(row=0, column=0, sticky=tk.NSEW)
 
-        # STT tab
-        stt_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(stt_frame, text="STT")
-        self._build_stt_tab(stt_frame)
+    @staticmethod
+    def _section(frame: ttk.Frame, title: str, note: str = "") -> ttk.Frame:
+        """A titled group of settings, below the ones already in frame."""
+        section = ttk.Frame(frame)
+        section.grid(column=0, sticky=tk.EW, pady=(px(18), 0))
+        section.columnconfigure(0, weight=1)
+        section.columnconfigure(1, minsize=px(290))
+        ttk.Label(section, text=title, style="Section.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, px(4)))
+        if note:
+            label = ttk.Label(section, text=note, style="Muted.TLabel", justify=tk.LEFT)
+            label.grid(row=1, column=0, columnspan=2, sticky=tk.EW, pady=(0, px(6)))
+            wrap(label)
+        return section
 
-        # Translation tab (scrollable only when content overflows)
-        trans_outer = ttk.Frame(notebook)
-        notebook.add(trans_outer, text="Translation")
-        self._trans_canvas = tk.Canvas(trans_outer, highlightthickness=0)
-        trans_scrollbar = ttk.Scrollbar(trans_outer, orient=tk.VERTICAL, command=self._trans_canvas.yview)
-        trans_frame = ttk.Frame(self._trans_canvas, padding=10)
-        trans_frame.bind("<Configure>", lambda e: self._trans_canvas.configure(
-            scrollregion=self._trans_canvas.bbox("all")))
-        self._trans_canvas.create_window((0, 0), window=trans_frame, anchor=tk.NW)
-        self._trans_canvas.configure(yscrollcommand=trans_scrollbar.set)
-        self._trans_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        trans_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        # Mouse wheel: only scroll when content exceeds visible area
-        def _on_trans_mousewheel(event):
-            bbox = self._trans_canvas.bbox("all")
-            if bbox and bbox[3] > self._trans_canvas.winfo_height():
-                self._trans_canvas.yview_scroll(-1 * (event.delta // 120), "units")
-        self._trans_canvas.bind("<MouseWheel>", _on_trans_mousewheel)
-        trans_frame.bind("<MouseWheel>", _on_trans_mousewheel)
-        # Bind children recursively after build
-        def _bind_scroll_children(widget):
-            widget.bind("<MouseWheel>", _on_trans_mousewheel)
-            for child in widget.winfo_children():
-                _bind_scroll_children(child)
-        self._bind_trans_scroll = _bind_scroll_children
-        self._build_translation_tab(trans_frame)
-        trans_frame.after(100, lambda: _bind_scroll_children(trans_frame))
+    @staticmethod
+    def _choices(section: ttk.Frame, var: tk.StringVar, choices: dict, command) -> None:
+        """One line per choice, with what it means."""
+        frame = ttk.Frame(section)
+        frame.grid(column=0, columnspan=2, sticky=tk.EW)
+        frame.columnconfigure(0, minsize=px(170))
+        for row, (value, (title, description)) in enumerate(choices.items()):
+            button = ttk.Radiobutton(frame, text="  " + title, value=value, variable=var,
+                                     command=command)
+            button.grid(row=row, column=0, sticky=tk.W)
+            label = ttk.Label(frame, text=description, style="Muted.TLabel")
+            label.grid(row=row, column=1, sticky=tk.W)
+            if value == STTEngineType.VOSK.value:
+                button.state(["disabled"])
+            else:
+                label.bind("<Button-1>", lambda _e, b=button: b.invoke())
 
-        # Vocabulary tab
-        vocabulary_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(vocabulary_frame, text="Vocabulary")
-        self._build_vocabulary_tab(vocabulary_frame)
+    @staticmethod
+    def _row(section: ttk.Frame, title: str, hint: str = "") -> ttk.Frame:
+        """A setting. Its control goes in the returned frame."""
+        row = section.grid_size()[1]
+        text = ttk.Frame(section)
+        text.grid(row=row, column=0, sticky=tk.EW, padx=(0, px(24)), pady=px(6))
+        ttk.Label(text, text=title).pack(anchor=tk.W)
+        if hint:
+            label = ttk.Label(text, text=hint, style="Muted.TLabel", justify=tk.LEFT,
+                              wraplength=px(320))
+            label.pack(fill=tk.X)
+            wrap(label)
+        control = ttk.Frame(section)
+        control.grid(row=row, column=1, sticky=tk.EW, pady=px(6))
+        control.title = text
+        return control
 
-        # Display tab
-        display_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(display_frame, text="Display")
-        self._build_display_tab(display_frame)
+    @staticmethod
+    def _show_row(control: ttk.Frame, visible: bool) -> None:
+        for widget in (control, control.title):
+            if visible:
+                widget.grid()
+            else:
+                widget.grid_remove()
 
-        # Hotkeys tab
-        hotkey_frame = ttk.Frame(notebook, padding=10)
-        notebook.add(hotkey_frame, text="Hotkeys")
-        self._build_hotkey_tab(hotkey_frame)
+    def _number(self, section: ttk.Frame, title: str, hint: str, var: tk.Variable,
+                low: float, high: float, step: float = 1, **options) -> ttk.Frame:
+        control = self._row(section, title, hint)
+        ttk.Spinbox(control, textvariable=var, from_=low, to=high, increment=step, width=8,
+                    **options).pack(anchor=tk.W)
+        return control
+
+    def _slider(self, section: ttk.Frame, title: str, hint: str, var: tk.DoubleVar,
+                low: float, high: float, show: str) -> None:
+        control = self._row(section, title, hint)
+        value = ttk.Label(control, width=5, anchor=tk.E)
+        value.pack(side=tk.RIGHT)
+        ttk.Scale(control, variable=var, from_=low, to=high).pack(fill=tk.X, expand=True)
+
+        def update(*_args) -> None:
+            value.configure(text=show.format(var.get()))
+        var.trace_add("write", update)
+        update()
+
+    def _entry(self, section: ttk.Frame, title: str, hint: str, var: tk.StringVar,
+               **options) -> ttk.Entry:
+        entry = ttk.Entry(self._row(section, title, hint), textvariable=var, **options)
+        entry.pack(fill=tk.X)
+        return entry
+
+    def _switch(self, section: ttk.Frame, title: str, hint: str, var: tk.BooleanVar) -> None:
+        ttk.Checkbutton(self._row(section, title, hint), variable=var).pack(anchor=tk.W)
+
+    # -- tabs -------------------------------------------------------------------
 
     def _build_audio_tab(self, frame: ttk.Frame) -> None:
-        ttk.Label(frame, text="Audio Source:").grid(row=0, column=0, sticky=tk.W, pady=5)
         self._audio_source_var = tk.StringVar(value=self._config.audio.source_type.value)
-        source_combo = ttk.Combobox(
-            frame,
-            textvariable=self._audio_source_var,
-            values=[t.value for t in AudioSourceType if t != AudioSourceType.STREAM_EXTRACT],
-            state="readonly",
-            width=30,
-        )
-        source_combo.grid(row=0, column=1, sticky=tk.W, pady=5, padx=5)
-        source_combo.bind("<<ComboboxSelected>>", self._on_audio_source_changed)
-        tip(source_combo, "process = capture one app only\nwasapi_loopback = capture all system audio\nstereo_mix = legacy mode (needs Stereo Mix device)\nchrome_tab = capture a single browser tab via extension")
+        self._choices(self._section(frame, "Listen to"), self._audio_source_var, AUDIO_SOURCES,
+                      self._update_process_list_state)
 
-        # Process selection with window titles
-        self._capture_label = ttk.Label(frame, text="Capture from:")
-        self._capture_label.grid(row=1, column=0, sticky=tk.NW, pady=5)
-
-        self._process_frame = ttk.Frame(frame)
-        self._process_frame.grid(row=1, column=1, sticky=tk.EW, pady=5, padx=5)
-
-        self._process_var = tk.StringVar()
+        # Shown when the source is a program
+        self._process_frame = self._section(frame, "Program")
+        ttk.Button(self._process_frame, text="Refresh list", command=self._refresh_processes).grid(
+            row=0, column=1, sticky=tk.E)
+        box = FieldBox(self._process_frame)
+        box.grid(column=0, columnspan=2, sticky=tk.EW, pady=(px(6), 0))
         self._process_listbox = tk.Listbox(
-            self._process_frame,
-            height=8,
-            width=60,
+            box,
+            height=9,
             selectmode=tk.SINGLE,
             exportselection=False,  # keep the choice when text is selected elsewhere
-            font=("Consolas", 9),
+            activestyle=tk.NONE,
+            font=theme.FONT,
+            **theme.text_options(),
         )
-        scrollbar = ttk.Scrollbar(self._process_frame, orient=tk.VERTICAL, command=self._process_listbox.yview)
-        self._process_listbox.configure(yscrollcommand=scrollbar.set)
-        self._process_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        box.hold(self._process_listbox)
 
-        self._process_btn_frame = ttk.Frame(frame)
-        self._process_btn_frame.grid(row=2, column=1, sticky=tk.W, pady=5, padx=5)
-        ttk.Button(self._process_btn_frame, text="Refresh", command=self._refresh_processes).pack(side=tk.LEFT)
-
-        # Chrome Tab capture panel (shown when source = chrome_tab)
-        self._chrome_tab_frame = ttk.LabelFrame(frame, text="Chrome Tab Capture", padding=8)
-        self._chrome_tab_frame.grid(row=4, column=0, columnspan=2, sticky=tk.EW, pady=5, padx=5)
-
-        ttk.Label(self._chrome_tab_frame, text="WebSocket Port:").grid(row=0, column=0, sticky=tk.W, pady=2)
+        # Shown when the source is a Chrome tab
+        self._chrome_tab_frame = self._section(frame, "Chrome extension")
         self._ws_port_var = tk.IntVar(value=self._config.audio.ws_port)
-        ws_port_spin = ttk.Spinbox(
-            self._chrome_tab_frame, textvariable=self._ws_port_var,
-            from_=1024, to=65535, width=8,
-        )
-        ws_port_spin.grid(row=0, column=1, sticky=tk.W, pady=2, padx=5)
-        tip(ws_port_spin, "Port for the WebSocket server that receives\naudio from the Chrome extension.")
-
+        self._number(self._chrome_tab_frame, "Port",
+                     "Enter the same port in the extension. Each config needs its own",
+                     self._ws_port_var, 1024, 65535)
         ttk.Label(
             self._chrome_tab_frame,
-            text="Install the Chrome extension:\n"
-            "1. Open chrome://extensions\n"
-            "2. Enable Developer Mode\n"
-            "3. Click 'Load unpacked' → select chrome_extension/ folder\n"
-            "4. Click the extension icon → select a tab → Start Capture",
-            font=("Segoe UI", 8), foreground="gray",
-            justify=tk.LEFT,
-        ).grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(5, 0))
-
-        ttk.Label(
-            frame, text="Per-process: captures only the selected app's audio.\n"
-            "WASAPI Loopback: captures all system audio.\n"
-            "Stereo Mix: legacy mode (requires Stereo Mix device).\n"
-            "Chrome Tab: capture a single browser tab via extension.",
-            font=("Segoe UI", 8), foreground="gray",
-        ).grid(row=5, column=0, columnspan=2, sticky=tk.W, pady=(10, 0), padx=5)
+            text="First time: open chrome://extensions, turn on Developer mode, click Load unpacked\n"
+            "and choose the chrome_extension folder.\n"
+            "Every time: click the extension's icon, choose a tab, then Start Capture.",
+            style="Muted.TLabel", justify=tk.LEFT,
+        ).grid(column=0, columnspan=2, sticky=tk.W, pady=(px(6), 0))
 
         self._processes = None  # listed when first shown
         self._update_process_list_state()
 
-    def _build_stt_tab(self, frame: ttk.Frame) -> None:
-        # Engine selector
-        ttk.Label(frame, text="STT Engine:").grid(row=0, column=0, sticky=tk.W, pady=5)
-        self._stt_engine_var = tk.StringVar(value=self._config.stt.engine.value)
-        self._stt_engine_combo = ttk.Combobox(
-            frame,
-            textvariable=self._stt_engine_var,
-            values=[e.value for e in STTEngineType],
-            state="readonly",
-            width=30,
-        )
-        self._stt_engine_combo.grid(row=0, column=1, sticky=tk.W, pady=5, padx=5)
-        self._stt_engine_combo.bind("<<ComboboxSelected>>", self._on_stt_engine_changed)
-        tip(self._stt_engine_combo, "haas: Japanese only, local, fast, ~0.7 GB VRAM, uses the Vocabulary tab\nfaster_whisper: Many languages, local, ~4 GB VRAM for large-v3\ngoogle: Cloud-based, simple but has rate limits\nvosk: Lightweight offline (not yet implemented)")
-
-        # Model size (dynamic based on engine)
-        ttk.Label(frame, text="Model:").grid(row=1, column=0, sticky=tk.W, pady=5)
-        self._model_size_var = tk.StringVar(value=self._config.stt.model_size)
-        self._model_size_combo = ttk.Combobox(
-            frame,
-            textvariable=self._model_size_var,
-            state="readonly",
-            width=30,
-        )
-        self._model_size_combo.grid(row=1, column=1, sticky=tk.W, pady=5, padx=5)
-        tip(self._model_size_combo, "Larger models are more accurate but slower.\ntiny/base: Fast, lower accuracy\nsmall/medium: Balanced\nlarge-v3: Best accuracy (needs GPU)")
-
-        # Language (dynamic based on engine, shown as "ja - Japanese")
-        ttk.Label(frame, text="Language:").grid(row=2, column=0, sticky=tk.W, pady=5)
-        self._language_display_var = tk.StringVar()
-        self._language_combo = ttk.Combobox(
-            frame,
-            textvariable=self._language_display_var,
-            state="readonly",
-            width=30,
-        )
-        self._language_combo.grid(row=2, column=1, sticky=tk.W, pady=5, padx=5)
-        tip(self._language_combo, "Language of the audio to recognize.\nOnly languages supported by the selected engine are shown.")
-
-        # Populate model/language lists for current engine
-        self._refresh_stt_options()
-
-        # -- Advanced STT settings --
-        adv_frame = ttk.LabelFrame(frame, text="Advanced", padding=8)
-        adv_frame.grid(row=3, column=0, columnspan=2, sticky=tk.EW, pady=(10, 0), padx=5)
-
-        sc = self._config.stt
-
-        ttk.Label(adv_frame, text="Max Sentence (s):").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self._max_speech_var = tk.DoubleVar(value=sc.max_speech_s)
-        w = ttk.Spinbox(adv_frame, textvariable=self._max_speech_var, from_=3.0, to=28.0,
-                     increment=1.0, width=8)
-        w.grid(row=0, column=1, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Audio is recognized at each pause in speech.\nWithout a pause, it is cut after this many seconds.\nSmaller = less delay for non-stop talkers.\nLarger = fewer sentences cut in half.")
-
-        ttk.Label(adv_frame, text="Beam Size:").grid(row=0, column=2, sticky=tk.W, pady=2, padx=(15, 0))
-        self._beam_size_var = tk.IntVar(value=sc.beam_size)
-        w = ttk.Spinbox(adv_frame, textvariable=self._beam_size_var, from_=1, to=10, width=5)
-        w.grid(row=0, column=3, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Whisper only. Number of candidate transcriptions explored.\nHigher = more accurate but slower.\n1 = fastest, 5 = default, 10 = most thorough.")
-
-        ttk.Label(adv_frame, text="VAD Sensitivity:").grid(row=1, column=0, sticky=tk.W, pady=2)
-        self._vad_threshold_var = tk.DoubleVar(value=sc.vad_threshold)
-        vad_scale = ttk.Scale(adv_frame, variable=self._vad_threshold_var, from_=0.05, to=0.95,
-                              orient=tk.HORIZONTAL, length=120)
-        vad_scale.grid(row=1, column=1, sticky=tk.W, pady=2, padx=5)
-        tip(vad_scale, "Voice Activity Detection threshold.\nLower = more sensitive, catches quieter speech but may pick up noise.\nHigher = stricter, ignores quiet audio.\nDefault: 0.3")
-
-        ttk.Label(adv_frame, text="Min Speech (ms):").grid(row=2, column=0, sticky=tk.W, pady=2)
-        self._vad_min_speech_var = tk.IntVar(value=sc.vad_min_speech_ms)
-        w = ttk.Spinbox(adv_frame, textvariable=self._vad_min_speech_var, from_=50, to=1000,
-                     increment=50, width=8)
-        w.grid(row=2, column=1, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Minimum speech duration to keep (milliseconds).\nSegments shorter than this are discarded.\nHelps filter out clicks and pops.")
-
-        ttk.Label(adv_frame, text="Min Silence (ms):").grid(row=2, column=2, sticky=tk.W, pady=2, padx=(15, 0))
-        self._vad_min_silence_var = tk.IntVar(value=sc.vad_min_silence_ms)
-        w = ttk.Spinbox(adv_frame, textvariable=self._vad_min_silence_var, from_=100, to=2000,
-                     increment=50, width=8)
-        w.grid(row=2, column=3, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Pause that ends a sentence and sends it off (ms).\nLower = subtitles appear sooner, but sentences split more often.\nHigher = more complete sentences, but later.")
-
-        ttk.Label(adv_frame, text="Speech Pad (ms):").grid(row=3, column=0, sticky=tk.W, pady=2)
-        self._vad_speech_pad_var = tk.IntVar(value=sc.vad_speech_pad_ms)
-        w = ttk.Spinbox(adv_frame, textvariable=self._vad_speech_pad_var, from_=50, to=1000,
-                     increment=50, width=8)
-        w.grid(row=3, column=1, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Extra audio kept before and after detected speech (ms).\nPrevents cutting off the start/end of words.\nIncrease if words are getting clipped.")
-
-        ttk.Label(adv_frame, text="No-Speech Filter:").grid(row=3, column=2, sticky=tk.W, pady=2, padx=(15, 0))
-        self._no_speech_var = tk.DoubleVar(value=sc.no_speech_threshold)
-        w = ttk.Spinbox(adv_frame, textvariable=self._no_speech_var, from_=0.1, to=1.0,
-                     increment=0.05, width=8, format="%.2f")
-        w.grid(row=3, column=3, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Whisper only. Drops text when Whisper suspects there was no\nspeech and is also unsure of the words.\nLower = stricter filtering.\nHigher = keeps more, but may include hallucinations.")
-
-    def _on_audio_source_changed(self, _event=None) -> None:
-        self._update_process_list_state()
-
     def _update_process_list_state(self) -> None:
-        """Show/hide panels based on audio source type."""
+        """Show what belongs to the chosen audio source."""
         source = self._audio_source_var.get()
-        is_process = source == AudioSourceType.PROCESS.value
-        is_chrome = source == AudioSourceType.CHROME_TAB.value
-
-        # Process list visibility
-        state = tk.NORMAL if is_process else tk.DISABLED
-        self._process_listbox.config(state=state)
-        fg = "" if is_process else "gray"
-        self._capture_label.config(foreground=fg)
-        if is_process:
+        if source == AudioSourceType.PROCESS.value:
             self._process_frame.grid()
-            self._process_btn_frame.grid()
-            self._capture_label.grid()
             if self._processes is None:
                 self._refresh_processes()
         else:
             self._process_frame.grid_remove()
-            self._process_btn_frame.grid_remove()
-            self._capture_label.grid_remove()
-
-        # Chrome tab panel visibility
-        if is_chrome:
+        if source == AudioSourceType.CHROME_TAB.value:
             self._chrome_tab_frame.grid()
         else:
             self._chrome_tab_frame.grid_remove()
 
-    def _on_stt_engine_changed(self, _event=None) -> None:
+    def _build_stt_tab(self, frame: ttk.Frame) -> None:
+        sc = self._config.stt
+        self._stt_engine_var = tk.StringVar(value=sc.engine.value)
+        section = self._section(frame, "Recognize speech with")
+        self._choices(section, self._stt_engine_var, ENGINES, self._refresh_stt_options)
+
+        section = self._section(frame, "Speech")
+        self._language_display_var = tk.StringVar()
+        self._language_combo = ttk.Combobox(
+            self._row(section, "Language", "What is spoken in the audio"),
+            textvariable=self._language_display_var, state="readonly")
+        self._language_combo.pack(fill=tk.X)
+        self._model_size_var = tk.StringVar(value=sc.model_size)
+        self._model_row = self._row(
+            section, "Model", "Larger is more accurate, but slower and needs more VRAM")
+        self._model_size_combo = ttk.Combobox(
+            self._model_row, textvariable=self._model_size_var, state="readonly")
+        self._model_size_combo.pack(fill=tk.X)
+
+        section = self._section(frame, "Splitting into sentences")
+        self._vad_min_silence_var = tk.IntVar(value=sc.vad_min_silence_ms)
+        self._number(section, "Pause that ends a sentence (ms)",
+                     "Shorter shows subtitles sooner, but splits sentences more often",
+                     self._vad_min_silence_var, 100, 2000, 50)
+        self._max_speech_var = tk.DoubleVar(value=sc.max_speech_s)
+        self._number(section, "Longest sentence (s)",
+                     "Speech without a pause is cut after this long",
+                     self._max_speech_var, 3.0, 28.0, 1.0)
+
+        section = self._section(frame, "Voice detection")
+        self._vad_threshold_var = tk.DoubleVar(value=sc.vad_threshold)
+        self._slider(section, "Threshold", "Lower catches quieter speech, but also more noise",
+                     self._vad_threshold_var, 0.05, 0.95, "{:.2f}")
+        self._vad_min_speech_var = tk.IntVar(value=sc.vad_min_speech_ms)
+        self._number(section, "Shortest speech (ms)",
+                     "Anything shorter is ignored, such as clicks and pops",
+                     self._vad_min_speech_var, 50, 1000, 50)
+        self._vad_speech_pad_var = tk.IntVar(value=sc.vad_speech_pad_ms)
+        self._number(section, "Padding (ms)",
+                     "Audio kept before and after speech. Raise it if words get clipped",
+                     self._vad_speech_pad_var, 50, 1000, 50)
+
+        self._whisper_frame = section = self._section(frame, "Whisper")
+        self._beam_size_var = tk.IntVar(value=sc.beam_size)
+        self._number(section, "Beam size", "Higher is more accurate but slower. The default is 5",
+                     self._beam_size_var, 1, 10)
+        self._no_speech_var = tk.DoubleVar(value=sc.no_speech_threshold)
+        self._number(section, "No-speech filter",
+                     "Lower drops more text that Whisper may have made up",
+                     self._no_speech_var, 0.1, 1.0, 0.05, format="%.2f")
+
         self._refresh_stt_options()
 
     def _refresh_stt_options(self) -> None:
-        """Update model and language lists based on the selected STT engine."""
-        try:
-            engine_type = STTEngineType(self._stt_engine_var.get())
-        except ValueError:
-            return
+        """Offer the models and languages of the selected engine."""
+        engine_type = STTEngineType(self._stt_engine_var.get())
+        if engine_type == STTEngineType.FASTER_WHISPER:
+            self._whisper_frame.grid()
+        else:
+            self._whisper_frame.grid_remove()
 
         # Update model list
         models = get_available_models(engine_type)
+        self._show_row(self._model_row, len(models) > 1)
         self._model_size_combo["values"] = models
         if self._model_size_var.get() not in models and models:
             saved = self._config.stt.model_size
@@ -364,229 +405,171 @@ class SettingsPanel(ttk.Frame):
             self._language_display_var.set(lang_options[0])
 
     def _build_translation_tab(self, frame: ttk.Frame) -> None:
-        # -- Common settings --
-        common = ttk.LabelFrame(frame, text="Common", padding=8)
-        common.pack(fill=tk.X, pady=(0, 5))
+        tc = self._config.translation
+        self._trans_backend_var = tk.StringVar(value=tc.backend.value)
+        self._choices(self._section(frame, "Translate with"), self._trans_backend_var, BACKENDS,
+                      self._show_backend)
 
-        row = 0
-        ttk.Label(common, text="Backend:").grid(row=row, column=0, sticky=tk.W, pady=3)
-        self._trans_backend_var = tk.StringVar(value=self._config.translation.backend.value)
-        backend_combo = ttk.Combobox(
-            common, textvariable=self._trans_backend_var,
-            values=[b.value for b in TranslationBackend], state="readonly", width=28,
-        )
-        backend_combo.grid(row=row, column=1, sticky=tk.W, pady=3, padx=5)
-        backend_combo.bind("<<ComboboxSelected>>", self._on_backend_changed)
-        tip(backend_combo, "ollama: Free local translation (requires Ollama running)\ngemini: Google cloud API (fast, needs API key)\nopenai: OpenAI cloud API (needs API key)")
+        # Only the section of the chosen backend is shown
+        ollama = self._section(frame, "Ollama")
+        self._ollama_model_var = tk.StringVar(value=tc.ollama_model)
+        self._entry(ollama, "Model", "As listed by “ollama list”", self._ollama_model_var)
+        self._ollama_url_var = tk.StringVar(value=tc.ollama_url)
+        self._entry(ollama, "Address", "", self._ollama_url_var)
 
-        row += 1
-        ttk.Label(common, text="Prompt Template:").grid(row=row, column=0, sticky=tk.W, pady=3)
-        self._prompt_template_var = tk.StringVar(value=self._config.translation.prompt_template)
-        w = ttk.Combobox(
-            common, textvariable=self._prompt_template_var,
-            values=["vtuber", "casual", "general", "technical", "formal"], width=28,
-        )
-        w.grid(row=row, column=1, sticky=tk.W, pady=3, padx=5)
-        w.bind("<<ComboboxSelected>>", self._on_template_changed)
-        tip(w, "Select a preset or type a custom name.\nvtuber: VTuber stream translator\ncasual: Conversational tone\ngeneral: Neutral style\ntechnical: Preserves technical terms\nformal: News/presentations")
-
-        row += 1
-        ttk.Label(common, text="Prompt:").grid(row=row, column=0, sticky=tk.NW, pady=3)
-        prompt_frame = ttk.Frame(common)
-        prompt_frame.grid(row=row, column=1, sticky=tk.EW, pady=3, padx=5)
-        self._prompt_text = tk.Text(prompt_frame, height=4, width=45, font=("Consolas", 9), wrap=tk.WORD)
-        prompt_scroll = ttk.Scrollbar(prompt_frame, orient=tk.VERTICAL, command=self._prompt_text.yview)
-        self._prompt_text.configure(yscrollcommand=prompt_scroll.set)
-        self._prompt_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        prompt_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        tip(self._prompt_text, "The system prompt sent to the translation model.\nSelect a template to load a preset, or edit freely.\nEdits override the selected template.\nNot used by Hy-MT models, which have a fixed prompt.")
-        self._load_prompt_text()
-
-        row += 1
-        timeout_ctx_row = ttk.Frame(common)
-        timeout_ctx_row.grid(row=row, column=0, columnspan=2, sticky=tk.W, pady=3)
-
-        ttk.Label(timeout_ctx_row, text="Timeout (s):").pack(side=tk.LEFT)
-        self._trans_timeout_var = tk.DoubleVar(value=self._config.translation.timeout)
-        w = ttk.Spinbox(timeout_ctx_row, textvariable=self._trans_timeout_var,
-                         from_=1.0, to=30.0, increment=0.5, width=6)
-        w.pack(side=tk.LEFT, padx=(5, 15))
-        tip(w, "Maximum seconds to wait for a translation.\nIf exceeded, the text is skipped.")
-
-        ttk.Label(timeout_ctx_row, text="Context Window:").pack(side=tk.LEFT)
-        self._context_window_var = tk.IntVar(value=self._config.translation.context_window)
-        w = ttk.Spinbox(timeout_ctx_row, textvariable=self._context_window_var,
-                         from_=0, to=10, width=4)
-        w.pack(side=tk.LEFT, padx=5)
-        tip(w, "Previous translations sent as context.\n0 = each line translated independently.\nNot used by Hy-MT models.")
-
-        # -- Backend-specific sections --
-        self._backend_frames = {}
-
-        # Ollama
-        ollama_frame = ttk.LabelFrame(frame, text="Ollama (Local)", padding=6)
-        ollama_frame.pack(fill=tk.X, pady=2)
-        self._backend_frames["ollama"] = ollama_frame
-
-        ttk.Label(ollama_frame, text="URL:").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self._ollama_url_var = tk.StringVar(value=self._config.translation.ollama_url)
-        ttk.Entry(ollama_frame, textvariable=self._ollama_url_var, width=32).grid(
-            row=0, column=1, sticky=tk.W, pady=2, padx=5)
-
-        ttk.Label(ollama_frame, text="Model:").grid(row=0, column=2, sticky=tk.W, pady=2, padx=(10, 0))
-        self._ollama_model_var = tk.StringVar(value=self._config.translation.ollama_model)
-        ttk.Entry(ollama_frame, textvariable=self._ollama_model_var, width=18).grid(
-            row=0, column=3, sticky=tk.W, pady=2, padx=5)
-
-        # Gemini
-        gemini_frame = ttk.LabelFrame(frame, text="Gemini (Cloud)", padding=6)
-        gemini_frame.pack(fill=tk.X, pady=2)
-        self._backend_frames["gemini"] = gemini_frame
-
-        ttk.Label(gemini_frame, text="API Key:").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self._gemini_key_var = tk.StringVar(value=self._config.translation.gemini_api_key)
-        gemini_key_entry = ttk.Entry(gemini_frame, textvariable=self._gemini_key_var, width=40, show="*")
-        gemini_key_entry.grid(row=0, column=1, columnspan=3, sticky=tk.W, pady=2, padx=5)
-        tip(gemini_key_entry, "Paste one or more API keys separated by commas.\nMultiple keys spread rate limits across quotas,\nreducing 503 errors.")
-
-        ttk.Label(gemini_frame, text="Model:").grid(row=1, column=0, sticky=tk.W, pady=2)
-        gemini_model_row = ttk.Frame(gemini_frame)
-        gemini_model_row.grid(row=1, column=1, columnspan=3, sticky=tk.W, pady=2, padx=5)
-        self._gemini_model_var = tk.StringVar(value=self._config.translation.gemini_model)
-        self._gemini_model_combo = ttk.Combobox(
-            gemini_model_row, textvariable=self._gemini_model_var, width=28)
-        self._gemini_model_combo.pack(side=tk.LEFT)
+        gemini = self._section(frame, "Gemini")
+        self._gemini_key_var = tk.StringVar(value=tc.gemini_api_key)
+        self._entry(gemini, "API key",
+                    "Separate several keys with commas to share the rate limits between them",
+                    self._gemini_key_var, show="•")
+        self._gemini_model_var = tk.StringVar(value=tc.gemini_model)
+        control = self._row(gemini, "Model")
         self._gemini_refresh_btn = ttk.Button(
-            gemini_model_row, text="Fetch", width=6, command=self._fetch_gemini_models)
-        self._gemini_refresh_btn.pack(side=tk.LEFT, padx=(5, 0))
-        self._gemini_status_label = ttk.Label(gemini_model_row, text="", foreground="gray")
-        self._gemini_status_label.pack(side=tk.LEFT, padx=(5, 0))
+            control, text="Get list", command=self._fetch_gemini_models)
+        self._gemini_refresh_btn.pack(side=tk.RIGHT, padx=(px(8), 0))
+        self._gemini_model_combo = ttk.Combobox(
+            control, textvariable=self._gemini_model_var, width=10)
+        self._gemini_model_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._gemini_status_label = ttk.Label(control.title, style="Muted.TLabel")
+        self._gemini_status_label.pack(anchor=tk.W)
 
-        # OpenAI
-        openai_frame = ttk.LabelFrame(frame, text="OpenAI (Cloud)", padding=6)
-        openai_frame.pack(fill=tk.X, pady=2)
-        self._backend_frames["openai"] = openai_frame
+        openai = self._section(frame, "OpenAI")
+        self._openai_key_var = tk.StringVar(value=tc.openai_api_key)
+        self._entry(openai, "API key", "", self._openai_key_var, show="•")
+        self._openai_model_var = tk.StringVar(value=tc.openai_model)
+        self._entry(openai, "Model", "", self._openai_model_var)
+        self._backend_frames = {"ollama": ollama, "gemini": gemini, "openai": openai}
 
-        ttk.Label(openai_frame, text="API Key:").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self._openai_key_var = tk.StringVar(value=self._config.translation.openai_api_key)
-        ttk.Entry(openai_frame, textvariable=self._openai_key_var, width=40, show="*").grid(
-            row=0, column=1, columnspan=3, sticky=tk.W, pady=2, padx=5)
+        section = self._section(frame, "Prompt")
+        self._fixed_prompt_note = ttk.Label(
+            section, foreground=theme.YELLOW, style="Muted.TLabel",
+            text="Hy-MT models have a fixed prompt. The prompt and context lines are not used.")
+        self._fixed_prompt_note.grid(row=1, column=0, columnspan=2, sticky=tk.W)
+        self._prompt_template_var = tk.StringVar(value=tc.prompt_template)
+        templates = ttk.Combobox(
+            self._row(section, "Template", "Choosing one replaces the text below"),
+            textvariable=self._prompt_template_var,
+            values=["vtuber", "casual", "general", "technical", "formal"])
+        templates.pack(fill=tk.X)
+        templates.bind("<<ComboboxSelected>>", self._on_template_changed)
+        box = FieldBox(section)
+        box.grid(column=0, columnspan=2, sticky=tk.EW, pady=px(6))
+        self._prompt_text = tk.Text(box, height=5, width=20, font=theme.FONT, wrap=tk.WORD,
+                                    padx=px(8), pady=px(6), **theme.text_options())
+        box.hold(self._prompt_text)
+        self._load_prompt_text(tc.custom_prompt)
+        self._context_window_var = tk.IntVar(value=tc.context_window)
+        self._number(section, "Context lines",
+                     "Earlier lines sent along. 0 translates each line on its own",
+                     self._context_window_var, 0, 10)
 
-        ttk.Label(openai_frame, text="Model:").grid(row=1, column=0, sticky=tk.W, pady=2)
-        self._openai_model_var = tk.StringVar(value=self._config.translation.openai_model)
-        ttk.Entry(openai_frame, textvariable=self._openai_model_var, width=25).grid(
-            row=1, column=1, sticky=tk.W, pady=2, padx=5)
+        section = self._section(frame, "Speed")
+        self._trans_timeout_var = tk.DoubleVar(value=tc.timeout)
+        self._number(section, "Timeout (s)", "A line that takes longer is shown untranslated",
+                     self._trans_timeout_var, 1.0, 30.0, 0.5)
 
-        # Highlight active backend
-        self._highlight_active_backend()
+        self._ollama_model_var.trace_add("write", lambda *_: self._show_backend())
+        self._show_backend()
 
     def _on_template_changed(self, _event=None) -> None:
-        """Load the selected template's prompt text into the editor."""
         self._load_prompt_text()
 
-    def _load_prompt_text(self) -> None:
-        """Populate the prompt text box from current template or custom prompt."""
+    def _load_prompt_text(self, custom: str = "") -> None:
+        """Fill the prompt box with the custom prompt, or else the template."""
         from translation.prompt_templates import TEMPLATES
-        name = self._prompt_template_var.get()
-        # If there's a saved custom prompt, show it; otherwise show the template
-        custom = self._config.translation.custom_prompt
-        if custom and custom.strip():
-            text = custom
-        else:
-            text = TEMPLATES.get(name, TEMPLATES.get("general", ""))
+        text = custom
+        if not text.strip():
+            text = TEMPLATES.get(self._prompt_template_var.get(), TEMPLATES.get("general", ""))
         self._prompt_text.delete("1.0", tk.END)
         self._prompt_text.insert("1.0", text)
 
-    def _on_backend_changed(self, _event=None) -> None:
-        self._highlight_active_backend()
-
-    def _highlight_active_backend(self) -> None:
-        """Visually highlight the active backend section."""
+    def _show_backend(self) -> None:
         active = self._trans_backend_var.get()
-        for name, lf in self._backend_frames.items():
+        for name, section in self._backend_frames.items():
             if name == active:
-                lf.config(text=f"{lf.cget('text').split(' ')[0]} {'(Local)' if name == 'ollama' else '(Cloud)'} [ACTIVE]")
+                section.grid()
             else:
-                labels = {"ollama": "Ollama (Local)", "gemini": "Gemini (Cloud)", "openai": "OpenAI (Cloud)"}
-                lf.config(text=labels.get(name, name))
+                section.grid_remove()
+        if active == TranslationBackend.OLLAMA.value and is_hy_mt(self._ollama_model_var.get()):
+            self._fixed_prompt_note.grid()
+        else:
+            self._fixed_prompt_note.grid_remove()
 
     def _build_vocabulary_tab(self, frame: ttk.Frame) -> None:
-        ttk.Label(
-            frame,
-            text="Names and terms, one per line:   source | readings | translation\n"
-            "Example:   シマジロウ | しまじろう | 巧虎\n\n"
-            "Readings are how the name sounds, in kana, separated by commas. Leave them\n"
-            "empty to derive them; add them for unusual kanji. The haas engine uses them to\n"
-            "recognize the name. The translation is used by every translation backend.\n"
-            "Keep the list short (about 20): each entry can also be misheard as another word.",
-            justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(0, 8))
-        self._glossary_text = tk.Text(frame, font=("Microsoft JhengHei", 11), wrap=tk.NONE)
-        self._glossary_text.pack(fill=tk.BOTH, expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        self._section(
+            frame, "Names and terms",
+            "One per line:  source | readings | translation\n"
+            "For example:  シマジロウ | しまじろう | 巧虎\n\n"
+            "Readings are how the name sounds, in kana, separated by commas. Haas uses them to "
+            "recognize the name. Leave them empty to derive them, and add them for unusual kanji. "
+            "Keep the list to about 20: each entry can also be misheard as another word.",
+        )
+        box = FieldBox(frame)
+        box.grid(row=1, column=0, sticky=tk.NSEW, pady=(px(6), 0))
+        self._glossary_text = tk.Text(
+            box, font=("Microsoft JhengHei", 11), wrap=tk.NONE, width=20, height=4,
+            padx=px(10), pady=px(8), spacing3=px(3), undo=True, **theme.text_options())
+        box.hold(self._glossary_text)
         self._glossary_text.insert("1.0", self._config.glossary)
+        self._glossary_text.edit_reset()  # undo must not empty it
 
     def _build_display_tab(self, frame: ttk.Frame) -> None:
-        ttk.Label(frame, text="Background Opacity (0.1-1.0):").grid(row=0, column=0, sticky=tk.W, pady=5)
-        self._opacity_var = tk.DoubleVar(value=self._config.display.opacity)
-        w = ttk.Scale(frame, variable=self._opacity_var, from_=0.1, to=1.0, orient=tk.HORIZONTAL)
-        w.grid(row=0, column=1, sticky=tk.EW, pady=5, padx=5)
-        tip(w, "How solid the background is. The text always stays opaque.\n0.1 = nearly invisible\n0.85 = default\n1.0 = fully opaque")
+        dc = self._config.display
+        self._opacity_var = tk.DoubleVar(value=dc.opacity)
+        self._font_size_var = tk.IntVar(value=dc.font_size_translation)
+        preview = SubtitlePreview(self._section(frame, "Preview"), dc)
+        preview.grid(column=0, columnspan=2, sticky=tk.EW)
 
-        ttk.Label(frame, text="Font Size (Translation):").grid(row=1, column=0, sticky=tk.W, pady=5)
-        self._font_size_var = tk.IntVar(value=self._config.display.font_size_translation)
-        w = ttk.Spinbox(frame, textvariable=self._font_size_var, from_=10, to=40, width=5)
-        w.grid(row=1, column=1, sticky=tk.W, pady=5, padx=5)
-        tip(w, "Font size for the main Chinese translation text (pt).")
+        def update(*_args) -> None:
+            size = self._read(self._font_size_var)
+            if isinstance(size, int):
+                preview.show(self._opacity_var.get(), size)
+        for var in (self._opacity_var, self._font_size_var):
+            var.trace_add("write", update)
+        update()
 
-        ttk.Label(frame, text="History Count:").grid(row=2, column=0, sticky=tk.W, pady=5)
-        self._history_var = tk.IntVar(value=self._config.display.history_count)
-        w = ttk.Spinbox(frame, textvariable=self._history_var, from_=0, to=20, width=5)
-        w.grid(row=2, column=1, sticky=tk.W, pady=5, padx=5)
-        tip(w, "Base number of previous translations shown.\nAutomatically increases when you make the window taller.")
+        section = self._section(frame, "Look")
+        self._slider(section, "Background opacity", "The text itself always stays solid",
+                     self._opacity_var, 0.1, 1.0, "{:.0%}")
+        self._number(section, "Text size (pt)", "Of the translation", self._font_size_var, 10, 40)
+        self._history_var = tk.IntVar(value=dc.history_count)
+        self._number(section, "Earlier lines",
+                     "How many to keep on screen. A taller subtitle window shows more",
+                     self._history_var, 0, 20)
 
-        self._click_through_var = tk.BooleanVar(value=self._config.display.click_through)
-        w = ttk.Checkbutton(frame, text="Click-through mode", variable=self._click_through_var)
-        w.grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=5)
-        tip(w, "Mouse clicks pass through the overlay window.\nUse Ctrl+Shift+X or system tray to toggle back.")
+        self._click_through_var = tk.BooleanVar(value=dc.click_through)
+        self._switch(self._section(frame, "Mouse"), "Click through",
+                     "Clicks reach the window behind the subtitles. Turn it off again here, with "
+                     "its hotkey or from the tray icon", self._click_through_var)
 
     def _build_hotkey_tab(self, frame: ttk.Frame) -> None:
-        ttk.Label(frame, text="Toggle Pause:").grid(row=0, column=0, sticky=tk.W, pady=5)
-        self._hk_pause_var = tk.StringVar(value=self._config.hotkeys.toggle_pause)
-        ttk.Entry(frame, textvariable=self._hk_pause_var, width=20).grid(
-            row=0, column=1, sticky=tk.W, pady=5, padx=5
-        )
-
-        ttk.Label(frame, text="Toggle Music:").grid(row=1, column=0, sticky=tk.W, pady=5)
-        self._hk_music_var = tk.StringVar(value=self._config.hotkeys.toggle_music)
-        ttk.Entry(frame, textvariable=self._hk_music_var, width=20).grid(
-            row=1, column=1, sticky=tk.W, pady=5, padx=5
-        )
-
-        ttk.Label(frame, text="Show Settings:").grid(row=2, column=0, sticky=tk.W, pady=5)
-        self._hk_settings_var = tk.StringVar(value=self._config.hotkeys.show_settings)
-        ttk.Entry(frame, textvariable=self._hk_settings_var, width=20).grid(
-            row=2, column=1, sticky=tk.W, pady=5, padx=5
-        )
-
-        ttk.Label(frame, text="Click-Through:").grid(row=3, column=0, sticky=tk.W, pady=5)
-        self._hk_click_through_var = tk.StringVar(value=self._config.hotkeys.toggle_click_through)
-        w = ttk.Entry(frame, textvariable=self._hk_click_through_var, width=20)
-        w.grid(row=3, column=1, sticky=tk.W, pady=5, padx=5)
-        tip(w, "Toggle click-through mode on the overlay.\nEssential for disabling click-through\nwhen mouse events pass through the window.")
-
-        self._hk_enabled_var = tk.BooleanVar(value=self._config.hotkeys.enabled)
-        w = ttk.Checkbutton(frame, text="Enable global hotkeys", variable=self._hk_enabled_var)
-        w.grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=5)
-        tip(w, "Hotkeys work system-wide, so turn them on in only one of the\nconfigs you run together.")
+        hk = self._config.hotkeys
+        section = self._section(frame, "Global hotkeys")
+        self._hk_enabled_var = tk.BooleanVar(value=hk.enabled)
+        self._switch(section, "Use hotkeys",
+                     "They work in every program, so turn them on in only one of the configs you "
+                     "run together", self._hk_enabled_var)
+        section = self._section(frame, "Keys")
+        self._hk_pause_var = tk.StringVar(value=hk.toggle_pause)
+        self._entry(section, "Pause or resume", "", self._hk_pause_var)
+        self._hk_music_var = tk.StringVar(value=hk.toggle_music)
+        self._entry(section, "Music mode", "Shows the original text without translating it",
+                    self._hk_music_var)
+        self._hk_click_through_var = tk.StringVar(value=hk.toggle_click_through)
+        self._entry(section, "Click through", "", self._hk_click_through_var)
+        self._hk_settings_var = tk.StringVar(value=hk.show_settings)
+        self._entry(section, "Open this window", "", self._hk_settings_var)
 
     def _fetch_gemini_models(self) -> None:
         """Fetch available Gemini models using the API key."""
         api_key = self._gemini_key_var.get().strip()
         if not api_key:
-            self._gemini_status_label.config(text="Enter API key first", foreground="red")
+            self._gemini_status_label.config(text="Enter an API key first", foreground=theme.RED)
             return
 
-        self._gemini_status_label.config(text="Fetching...", foreground="gray")
+        self._gemini_status_label.config(text="Getting the list...", foreground=theme.MUTED)
         self._gemini_refresh_btn.config(state="disabled")
 
         import threading
@@ -632,13 +615,13 @@ class SettingsPanel(ttk.Frame):
     def _update_gemini_models(self, models: list, error: str) -> None:
         self._gemini_refresh_btn.config(state="normal")
         if error:
-            self._gemini_status_label.config(text=error, foreground="red")
+            self._gemini_status_label.config(text=error, foreground=theme.RED)
             return
         if not models:
-            self._gemini_status_label.config(text="No models found", foreground="orange")
+            self._gemini_status_label.config(text="No models found", foreground=theme.YELLOW)
             return
         self._gemini_model_combo["values"] = models
-        self._gemini_status_label.config(text=f"{len(models)} models", foreground="green")
+        self._gemini_status_label.config(text=f"{len(models)} models", foreground=theme.GREEN)
         # Keep current selection if still valid
         current = self._gemini_model_var.get()
         if current not in models and models:
@@ -649,7 +632,7 @@ class SettingsPanel(ttk.Frame):
         try:
             self._processes = list_audio_processes()
             for p in self._processes:
-                display = f"[{p.name}]  {p.title}"
+                display = f" {p.name}    {p.title}"
                 self._process_listbox.insert(tk.END, display)
             # Auto-select if current PID matches
             if self._config.audio.process_pid:
@@ -659,7 +642,7 @@ class SettingsPanel(ttk.Frame):
                         self._process_listbox.see(i)
                         break
         except Exception:
-            self._process_listbox.insert(tk.END, "(Failed to list processes)")
+            self._process_listbox.insert(tk.END, " Could not list the programs")
             self._processes = []
 
     def _collect(self) -> dict[str, Any]:

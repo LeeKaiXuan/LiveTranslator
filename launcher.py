@@ -16,11 +16,19 @@ from typing import Optional
 from core import instance
 from core.config import AppConfig, save_config
 from core.types import AudioSourceType
-from ui.settings_panel import SettingsPanel, merge
+from ui import theme
+from ui.settings_panel import SettingsPanel, describe_audio, merge
+from ui.theme import px
+from ui.widgets import ConfigList, Row, wrap
 
 REFRESH_MS = 1000
 QUICK_REFRESH_MS = 200  # what should react to the user at once
 STOP_TIMEOUT_S = 20
+
+STATUS_COLORS = {
+    "Running": theme.GREEN, "Starting": theme.YELLOW, "Stopping": theme.YELLOW,
+    "Stopped": theme.MUTED, "Unreadable": theme.RED,
+}
 
 
 def without_geometry(config: AppConfig) -> dict:
@@ -37,28 +45,30 @@ class Launcher:
         self._panels: dict[str, SettingsPanel] = {}  # kept, so edits survive switching
         self._shown: Optional[SettingsPanel] = None
         self._tab = 0
+        self._edited = False  # whether the shown panel is
         self._read_cache: dict[Path, tuple] = {}
         self._processes: dict[str, subprocess.Popen] = {}
         self._stopping: dict[str, float] = {}  # path -> when to give up
 
         root.title("LiveTranslator")
-        root.geometry("1010x640")
-        root.minsize(900, 480)
+        theme.apply(root)
+        width = min(px(1060), root.winfo_screenwidth() - px(40))
+        height = min(px(740), root.winfo_screenheight() - px(100))
+        root.geometry(f"{width}x{height}")
+        root.minsize(min(px(900), width), min(px(480), height))
         icon = instance.ROOT / "assets" / "icon.ico"
         if icon.exists():
             root.iconbitmap(default=str(icon))
+        theme.dark_title_bar(root)
         root.protocol("WM_DELETE_WINDOW", self._close)
 
-        frame = ttk.Frame(root, padding=12)
-        frame.pack(fill=tk.BOTH, expand=True)
-        self._message = ttk.Label(frame)
-        self._message.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        left = ttk.Frame(frame)
-        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 12))
-        self._build_configs(left)
-        right = ttk.Frame(frame)
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._build_settings(right)
+        side = ttk.Frame(root, style="Side.TFrame", padding=px(12), width=px(270))
+        side.pack(side=tk.LEFT, fill=tk.Y)
+        side.pack_propagate(False)
+        self._build_configs(side)
+        main = ttk.Frame(root, padding=(px(24), px(16), px(8), px(16)))
+        main.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._build_settings(main)
 
         self.refresh()
         self._select(self._first_choice(select))
@@ -67,48 +77,69 @@ class Launcher:
         self._root.after(QUICK_REFRESH_MS, self._quick_tick)
 
     def _build_configs(self, frame: ttk.Frame) -> None:
+        ttk.Label(frame, text="Configs", style="SideTitle.TLabel").pack(
+            anchor=tk.W, padx=px(8), pady=(px(4), px(10)))
+
         # Packed bottom-up, so that the list is what shrinks with the window
-        new = ttk.LabelFrame(frame, text="New config", padding=8)
-        new.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
-        self._new_hint = ttk.Label(new, foreground="gray")
-        self._new_hint.pack(anchor=tk.W, pady=(0, 6))
+        self._new_button = ttk.Button(
+            frame, text="New config", style="Side.TButton", command=self._open_new)
+        self._new_button.pack(side=tk.BOTTOM, fill=tk.X, pady=(px(12), 0))
+
+        # Takes the place of the button while a config is being named
+        form = self._new_form = ttk.Frame(frame, style="Side.TFrame")
+        ttk.Label(form, text="Name of the new config", style="Side.TLabel").pack(anchor=tk.W)
         self._new_name = tk.StringVar()
-        name_box = ttk.Entry(new, textvariable=self._new_name)
-        name_box.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        name_box.bind("<Return>", lambda _e: self.create())
-        ttk.Button(new, text="Create", command=self.create).pack(side=tk.LEFT, padx=(8, 0))
+        self._name_box = ttk.Entry(form, textvariable=self._new_name, style="Side.TEntry")
+        self._name_box.pack(fill=tk.X, pady=px(6))
+        self._name_box.bind("<Return>", lambda _e: self.create())
+        self._name_box.bind("<Escape>", lambda _e: self._close_new())
+        self._new_hint = ttk.Label(form, style="SideMuted.TLabel", wraplength=px(240))
+        self._new_hint.pack(anchor=tk.W, pady=(0, px(8)))
+        ttk.Button(form, text="Create", style="Side.TButton", command=self.create).pack(
+            side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(form, text="Cancel", style="Side.TButton", command=self._close_new).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(px(8), 0))
 
-        bar = ttk.Frame(frame)
-        bar.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        self._start_button = ttk.Button(bar, text="Start", command=self.start)
-        self._start_button.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._stop_button = ttk.Button(bar, text="Stop", command=self.stop)
-        self._stop_button.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0))
-
-        self._list = ttk.Treeview(frame, columns=("port", "status"), selectmode="browse")
-        for column, title, width in (
-            ("#0", "Config", 160), ("port", "Port", 55), ("status", "Status", 85),
-        ):
-            self._list.heading(column, text=title, anchor=tk.W)
-            self._list.column(column, width=width, anchor=tk.W)
-        self._list.tag_configure("running", foreground="#1a7f37")
+        self._list = ConfigList(frame, on_select=self._show_panel, on_open=self.start)
         self._list.pack(fill=tk.BOTH, expand=True)
-        self._list.bind("<<TreeviewSelect>>", self._on_select)
-        self._list.bind("<Double-1>", self._on_double_click)
-        self._list.bind("<Return>", lambda _e: self.start())
+
+    def _open_new(self) -> None:
+        self._new_button.pack_forget()
+        self._new_form.pack(side=tk.BOTTOM, fill=tk.X, pady=(px(12), 0), before=self._list)
+        self._name_box.focus_set()
+
+    def _close_new(self) -> None:
+        self._new_name.set("")
+        self._new_form.pack_forget()
+        self._new_button.pack(side=tk.BOTTOM, fill=tk.X, pady=(px(12), 0), before=self._list)
+        self._list.focus_set()
 
     def _build_settings(self, frame: ttk.Frame) -> None:
-        bar = ttk.Frame(frame)
-        bar.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        self._apply_button = ttk.Button(bar, text="Apply", command=self.apply)
+        header = ttk.Frame(frame, padding=(0, 0, px(16), px(12)))
+        header.pack(fill=tk.X)
+        # Start and Stop share one place: only one of them can apply
+        self._run_button = ttk.Button(header, width=10)
+        self._run_button.pack(side=tk.RIGHT, padx=(px(16), 0), ipady=px(3))
+        self._title = ttk.Label(header, style="Title.TLabel")
+        self._title.pack(anchor=tk.W)
+        self._status = ttk.Label(header)
+        self._status.pack(anchor=tk.W)
+
+        footer = ttk.Frame(frame, padding=(0, px(12), px(16), 0))
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+        self._apply_button = ttk.Button(
+            footer, text="Apply", style="Apply.TButton", command=self.apply)
         self._apply_button.pack(side=tk.RIGHT)
-        self._revert_button = ttk.Button(bar, text="Revert", command=self.revert)
-        self._revert_button.pack(side=tk.RIGHT, padx=8)
-        self._changed_label = ttk.Label(bar, foreground="gray")
-        self._changed_label.pack(side=tk.LEFT)
+        self._revert_button = ttk.Button(footer, text="Revert", command=self.revert)
+        self._revert_button.pack(side=tk.RIGHT, padx=px(8))
+        self._message = ttk.Label(footer, justify=tk.LEFT)
+        self._message.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        wrap(self._message)
+
         self._panel_area = ttk.Frame(frame)
         self._panel_area.pack(fill=tk.BOTH, expand=True)
         self._panel_area.pack_propagate(False)  # tabs must not resize the window
+        self._problem = ttk.Label(self._panel_area, foreground=theme.MUTED, justify=tk.LEFT)
 
     # -- state --------------------------------------------------------------
 
@@ -135,7 +166,7 @@ class Launcher:
         self._root.after(REFRESH_MS, self._tick)
 
     def _quick_tick(self) -> None:
-        self._update_buttons()
+        self._update_state()
         # Requests from the instances, and from a second launcher
         for key in self._configs:
             if instance.received(Path(key), instance.SHOW):
@@ -164,33 +195,32 @@ class Launcher:
 
     def refresh(self) -> None:
         self._configs = {}
-        for index, path in enumerate(instance.list_configs()):
-            key = str(path)
-            config = self._configs[key] = self._read(path)
+        for path in instance.list_configs():
+            self._configs[str(path)] = self._read(path)
             instance.listen(path, instance.SHOW)
-
-            running = self._is_running(key)
-            if key in self._stopping:
-                status = "Stopping"
-            elif running:
-                status = "Running"
-            else:
-                status = "Stopped" if config else "Unreadable"
-            port = config.audio.ws_port if config and self._uses_port(config) else "-"
-            options = {
-                "text": path.stem, "values": (port, status),
-                "tags": ("running",) if running else (),
-            }
-            if self._list.exists(key):
-                self._list.item(key, **options)
-                self._list.move(key, "", index)
-            else:
-                self._list.insert("", index, iid=key, **options)
-        for key in self._list.get_children():
+        for key in list(self._panels):
             if key not in self._configs:
-                self._list.delete(key)
                 self._drop_panel(key)
+        self._update_list()
         self._show_panel()
+
+    def _update_list(self) -> None:
+        rows = []
+        for key, config in self._configs.items():
+            status = self._status_of(key)
+            detail = describe_audio(config.audio.source_type.value, config.audio.ws_port) \
+                if config else "The file has an error"
+            rows.append(Row(key, Path(key).stem, detail, status, STATUS_COLORS[status]))
+        self._list.show(rows)
+
+    def _status_of(self, key: str) -> str:
+        if key in self._stopping:
+            return "Stopping"
+        if instance.is_running(Path(key)):
+            return "Running"
+        if self._is_running(key):
+            return "Starting"
+        return "Stopped" if self._configs.get(key) else "Unreadable"
 
     @staticmethod
     def _uses_port(config: AppConfig) -> bool:
@@ -201,14 +231,11 @@ class Launcher:
         return instance.is_running(Path(key)) or (process is not None and process.poll() is None)
 
     def _selected(self) -> Optional[str]:
-        selection = self._list.selection()
-        return selection[0] if selection else None
+        return self._list.selected
 
     def _select(self, key: Optional[str]) -> None:
         if key:
-            self._list.selection_set(key)
-            self._list.focus(key)
-            self._list.see(key)
+            self._list.select(key)
             self._show_panel()
 
     def _first_choice(self, wanted: Optional[Path]) -> Optional[str]:
@@ -217,15 +244,8 @@ class Launcher:
             return str(wanted)
         return next((k for k in keys if not self._is_running(k)), keys[0] if keys else None)
 
-    def _on_select(self, _event=None) -> None:
-        self._show_panel()
-
-    def _on_double_click(self, event) -> None:
-        if self._list.identify_row(event.y):
-            self.start()
-
     def _say(self, text: str, error: bool = False) -> None:
-        self._message.configure(text=text, foreground="#b3261e" if error else "")
+        self._message.configure(text=text, foreground=theme.RED if error else theme.MUTED)
 
     # -- settings -------------------------------------------------------------
 
@@ -264,21 +284,48 @@ class Launcher:
                 panel.tab = self._tab
                 panel.pack(fill=tk.BOTH, expand=True)
             self._shown = panel
-        self._update_buttons()
+        if panel:
+            self._problem.pack_forget()
+        else:
+            self._problem.configure(text=(
+                f"{Path(key).name} can't be read. Correct it in a text editor, "
+                "and its settings appear here." if key else
+                "There are no configs yet. Create one with New config."))
+            self._problem.pack(anchor=tk.W, pady=px(12))
+        self._update_state()
 
-    def _update_buttons(self) -> None:
+    def _update_state(self) -> None:
+        """Show what is running and what has been edited."""
+        self._update_list()
         key = self._selected()
         config = self._configs.get(key or "")
         panel = self._shown
+        if panel:
+            panel.show_values()
+
+        status = self._status_of(key) if key else ""
+        self._title.configure(text=Path(key).stem if key else "LiveTranslator")
+        self._status.configure(
+            text=status,
+            foreground=STATUS_COLORS.get(status, ""))
+        if status in ("Running", "Stopping"):
+            self._run_button.configure(text="Stop", style="Stop.TButton", command=self.stop)
+        else:
+            self._run_button.configure(text="Start", style="Start.TButton", command=self.start)
+        self._enable(self._run_button, status in ("Running", "Stopped"))
+
         edited = panel is not None and self._is_edited(panel)
-        running = key is not None and self._is_running(key)
-        self._enable(self._start_button, config is not None and not running)
-        self._enable(self._stop_button, running and key not in self._stopping)
         self._enable(self._apply_button, edited)
         self._enable(self._revert_button, edited)
-        self._changed_label.configure(text="Changes not applied yet" if edited else "")
+        if edited != self._edited:  # else keep the message, such as why Apply failed
+            self._edited = edited
+            if edited:
+                self._say("Changes not applied yet")
+            elif self._message.cget("text") == "Changes not applied yet":
+                self._say("")
         self._new_hint.configure(
-            text=f"Copies the settings of {Path(key).stem}" if config else "Uses default settings"
+            text=f"Starts with the settings of {Path(key).stem}" if config
+            else "Starts with the default settings"
         )
 
     @staticmethod
@@ -385,7 +432,7 @@ class Launcher:
         except (ValueError, OSError) as e:
             self._say(str(e), True)
             return
-        self._new_name.set("")
+        self._close_new()
         self.refresh()
         self._select(str(path))
         self._say(f"Created {path.name} on port {port}.")
@@ -412,6 +459,7 @@ def main() -> None:
     if not instance.list_configs():  # first run
         save_config(AppConfig(), instance.ROOT / instance.DEFAULT_CONFIG)
 
+    theme.use_real_pixels()
     root = tk.Tk()
     Launcher(root, args.select)
     root.mainloop()

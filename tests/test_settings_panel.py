@@ -50,6 +50,26 @@ class SettingsPanelTest(unittest.TestCase):
         self.panel._audio_source_var.set("chrome_tab")
         self.assertEqual(self.panel.changes(), {"audio": {"source_type": "chrome_tab"}})
 
+    def test_choosing_a_template_replaces_a_custom_prompt(self):
+        self.config.translation.custom_prompt = "My own prompt"
+        panel = SettingsPanel(self.root, self.config)
+        self.assertEqual(panel.changes(), {})
+        panel._prompt_template_var.set("formal")
+        panel._on_template_changed()
+        self.assertEqual(
+            panel.changes(), {"translation": {"prompt_template": "formal", "custom_prompt": ""}}
+        )
+
+    def test_tabs_show_the_values_in_the_form(self):
+        self.panel._audio_source_var.set("chrome_tab")
+        self.root.setvar(str(self.panel._ws_port_var), "")  # being edited
+        self.panel._ollama_model_var.set("hy-mt3:1.8b")
+        self.panel.show_values()
+        self.assertEqual(
+            self.panel._tabs._values,
+            ["Chrome tab :?", "Whisper, Japanese", "hy-mt3:1.8b", "1 term", "18 pt, 41%", "On"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
