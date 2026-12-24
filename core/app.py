@@ -6,11 +6,11 @@ import threading
 import tkinter as tk
 from typing import Optional
 
-from core.config import AppConfig, load_config, save_config
+from core.config import AppConfig, get_config_path, load_config, save_config
 from core.events import EventBus, EventType
 from core.pipeline import Pipeline
 from core.pipeline_manager import PipelineManager
-from core.types import AppState, AudioSourceType
+from core.types import AppState, AudioSourceType, STTEngineType
 from display.overlay import SubtitleOverlay
 from plugins.loader import load_plugins
 from ui.hotkeys import HotkeyManager
@@ -45,8 +45,7 @@ class Application:
         self._config = load_config()
 
         # Check if first run (no config file exists)
-        from pathlib import Path
-        if not Path("config.yaml").exists():
+        if not get_config_path().exists():
             logger.info("First run detected, saving default config")
             try:
                 save_config(self._config)
@@ -82,13 +81,17 @@ class Application:
         )
         self._tray.start()
 
-        # Setup hotkeys
-        self._hotkeys = HotkeyManager()
-        self._hotkeys.register(self._config.hotkeys.toggle_pause, self._toggle_pause)
-        self._hotkeys.register(self._config.hotkeys.toggle_music, self._toggle_music)
-        self._hotkeys.register(self._config.hotkeys.show_settings, self._open_settings)
-        self._hotkeys.register(self._config.hotkeys.toggle_click_through, self._toggle_click_through)
-        self._hotkeys.start()
+        # Setup hotkeys (disabled in secondary instances — they're global,
+        # so two instances would both react to every press)
+        if self._config.hotkeys.enabled:
+            self._hotkeys = HotkeyManager()
+            self._hotkeys.register(self._config.hotkeys.toggle_pause, self._toggle_pause)
+            self._hotkeys.register(self._config.hotkeys.toggle_music, self._toggle_music)
+            self._hotkeys.register(self._config.hotkeys.show_settings, self._open_settings)
+            self._hotkeys.register(self._config.hotkeys.toggle_click_through, self._toggle_click_through)
+            self._hotkeys.start()
+        else:
+            logger.info("Global hotkeys disabled by config")
 
         # Listen for state changes
         self._bus.subscribe(EventType.STATE_CHANGED, self._on_state_changed)
@@ -135,13 +138,10 @@ class Application:
         threading.Thread(target=_start, daemon=True).start()
 
     def _toggle_overlay(self) -> None:
-        if self._root is None:
+        if self._overlay is None:
             return
-        if self._overlay_visible:
-            self._root.withdraw()
-        else:
-            self._root.deiconify()
         self._overlay_visible = not self._overlay_visible
+        self._overlay.set_visible(self._overlay_visible)
 
     def _toggle_pause(self) -> None:
         if self._pipeline:
@@ -159,8 +159,7 @@ class Application:
             return
         new_val = not self._config.display.click_through
         self._config.display.click_through = new_val
-        from display.overlay import SubtitleOverlay
-        SubtitleOverlay._set_click_through(self._root, new_val)
+        self._overlay.set_click_through(new_val)
         status = "Click-through ON (Ctrl+Shift+X to disable)" if new_val else "Click-through OFF"
         if self._overlay:
             self._overlay.show_status(status)
@@ -196,6 +195,10 @@ class Application:
             audio_changed = old_config.audio != new_config.audio
             stt_changed = old_config.stt != new_config.stt
             translation_changed = old_config.translation != new_config.translation
+            if old_config.glossary != new_config.glossary:
+                translation_changed = True
+                if new_config.stt.engine == STTEngineType.HAAS:
+                    stt_changed = True
 
             # Only restart pipeline if audio/STT/translation config changed
             if not (audio_changed or stt_changed or translation_changed):

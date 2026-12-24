@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Optional
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Optional
 
 from audio.base import AudioSource
 from audio.device_manager import create_audio_source
@@ -15,8 +17,20 @@ from core.types import AppState, STTResult, TranslationBackend, TranslationResul
 from display.base import Display
 from stt.base import STTEngine
 from translation.base import Translator
+from utils.glossary import parse_glossary, prompt_suffix, recognizer_keywords
 
 logger = logging.getLogger(__name__)
+
+
+def _segmenter_options(config: AppConfig) -> dict:
+    sc = config.stt
+    return dict(
+        threshold=sc.vad_threshold,
+        min_speech_ms=sc.vad_min_speech_ms,
+        min_silence_ms=sc.vad_min_silence_ms,
+        speech_pad_ms=sc.vad_speech_pad_ms,
+        max_speech_s=sc.max_speech_s,
+    )
 
 
 def _create_faster_whisper(config: AppConfig) -> STTEngine:
@@ -25,12 +39,8 @@ def _create_faster_whisper(config: AppConfig) -> STTEngine:
     return FasterWhisperSTT(
         model_size=sc.model_size,
         language=sc.language,
-        chunk_duration=sc.chunk_duration,
+        segmenter_options=_segmenter_options(config),
         beam_size=sc.beam_size,
-        vad_threshold=sc.vad_threshold,
-        vad_min_speech_ms=sc.vad_min_speech_ms,
-        vad_min_silence_ms=sc.vad_min_silence_ms,
-        vad_speech_pad_ms=sc.vad_speech_pad_ms,
         no_speech_threshold=sc.no_speech_threshold,
     )
 
@@ -41,6 +51,14 @@ def create_stt_engine(config: AppConfig) -> STTEngine:
 
     if config.stt.engine == STTEngineType.FASTER_WHISPER:
         return _create_faster_whisper(config)
+    elif config.stt.engine == STTEngineType.HAAS:
+        from stt.haas_stt import HaasSTT
+        return HaasSTT(
+            executable=config.stt.haas_executable,
+            model_path=config.stt.haas_model,
+            segmenter_options=_segmenter_options(config),
+            keywords=recognizer_keywords(parse_glossary(config.glossary)),
+        )
     elif config.stt.engine == STTEngineType.GOOGLE:
         from stt.google_stt import GoogleSTT
         lang = config.stt.language
@@ -54,17 +72,39 @@ def create_stt_engine(config: AppConfig) -> STTEngine:
         raise ValueError(f"Unknown STT engine: {config.stt.engine}")
 
 
+def _ollama_url(config: AppConfig) -> str:
+    # Windows tries IPv6 first for "localhost", which Ollama doesn't listen
+    # on; every new connection then takes 2 s longer
+    return config.translation.ollama_url.replace("//localhost", "//127.0.0.1")
+
+
 def create_translator(config: AppConfig) -> Translator:
     """Factory: create translator based on config."""
     tc = config.translation
+    glossary = parse_glossary(config.glossary)
+    ollama_url = _ollama_url(config)
+
+    if tc.backend == TranslationBackend.OLLAMA:
+        from translation.hy_mt import HyMTTranslator, is_hy_mt
+        if is_hy_mt(tc.active_model):
+            return HyMTTranslator(
+                model=tc.active_model, base_url=ollama_url, glossary=glossary,
+            )
+
+    # The other backends are general LLMs that take the glossary as part of
+    # their system prompt
+    custom_prompt = tc.custom_prompt
+    if suffix := prompt_suffix(glossary):
+        from translation.prompt_templates import get_template
+        custom_prompt = get_template(tc.prompt_template, custom_prompt) + suffix
 
     if tc.backend == TranslationBackend.OLLAMA:
         from translation.ollama import OllamaTranslator
         return OllamaTranslator(
             model=tc.active_model,
-            base_url=tc.ollama_url,
+            base_url=ollama_url,
             template=tc.prompt_template,
-            custom_prompt=tc.custom_prompt,
+            custom_prompt=custom_prompt,
         )
     elif tc.backend == TranslationBackend.GEMINI:
         from translation.gemini import GeminiTranslator
@@ -72,7 +112,7 @@ def create_translator(config: AppConfig) -> Translator:
             api_key=tc.gemini_api_key,
             model=tc.active_model,
             template=tc.prompt_template,
-            custom_prompt=tc.custom_prompt,
+            custom_prompt=custom_prompt,
         )
     elif tc.backend == TranslationBackend.OPENAI:
         from translation.openai_translator import OpenAITranslator
@@ -80,7 +120,7 @@ def create_translator(config: AppConfig) -> Translator:
             api_key=tc.openai_api_key,
             model=tc.active_model,
             template=tc.prompt_template,
-            custom_prompt=tc.custom_prompt,
+            custom_prompt=custom_prompt,
         )
     else:
         raise ValueError(f"Unknown translation backend: {tc.backend}")
@@ -107,8 +147,9 @@ class Pipeline:
         self._context: deque[str] = deque(maxlen=config.translation.context_window)
         self._audio_thread: Optional[threading.Thread] = None
         self._translation_executor: Optional[ThreadPoolExecutor] = None
-        # Generation counter: incremented on each STT result, used to skip stale translations
-        self._translate_gen = 0
+        # Translations in the order they were spoken, with their deadlines
+        self._pending: queue.Queue[tuple[str, Future, float]] = queue.Queue()
+        self._display_thread: Optional[threading.Thread] = None
 
     @property
     def is_paused(self) -> bool:
@@ -170,9 +211,13 @@ class Pipeline:
         # Verify translation backend is reachable
         backend_name = self._config.translation.backend.value
         self._display.show_status(f"Checking {backend_name} connection...")
+        if self._config.translation.backend == TranslationBackend.OLLAMA:
+            from translation.ollama_server import ensure_running
+            self._display.show_status("Waiting for Ollama (up to a minute after a reboot)...")
+            ensure_running(_ollama_url(self._config))
         if not self._translator.is_available():
             msg = {
-                "ollama": "Ollama not running (ollama serve). Will retry on first translation.",
+                "ollama": "Ollama not running or model missing. Will retry on first translation.",
                 "gemini": "Gemini API check failed. Will retry on first translation.",
                 "openai": "OpenAI API check failed. Will retry on first translation.",
             }.get(backend_name, f"{backend_name} check failed.")
@@ -191,8 +236,13 @@ class Pipeline:
         if audio_source is None:
             self._audio_source.start()
 
-        # Audio feed thread
         self._active = True
+
+        # Show translations in spoken order, whichever finishes first
+        self._display_thread = threading.Thread(target=self._display_loop, daemon=True)
+        self._display_thread.start()
+
+        # Audio feed thread
         self._audio_thread = threading.Thread(target=self._audio_feed_loop, daemon=True)
         self._audio_thread.start()
 
@@ -321,68 +371,50 @@ class Pipeline:
         if self._translation_executor is None or self._translator is None:
             return
 
-        # Capture current generation so stale results can be discarded
-        self._translate_gen += 1
-        gen = self._translate_gen
-
-        def _is_stale() -> bool:
-            return self._translate_gen > gen
+        # A line is only given up once it is too old to be useful, not merely
+        # because someone kept talking
+        deadline = time.monotonic() + self._config.translation.timeout
 
         try:
-            self._translation_executor.submit(
-                self._translate_and_display,
-                self._translator, text, list(self._context), _is_stale,
-            )
-        except RuntimeError:
-            pass  # Executor shut down during pipeline stop
-
-    def _translate_and_display(
-        self,
-        translator: Translator,
-        text: str,
-        context: list[str],
-        is_stale: Callable[[], bool],
-    ) -> None:
-        """Executor worker: translate, then display unless stale or expired."""
-        timeout = self._config.translation.timeout
-        done = threading.Event()
-
-        # Surface a status message if the backend is still busy past the
-        # deadline; the late result itself is discarded on arrival below.
-        def _on_timeout() -> None:
-            if not done.is_set() and self._active and not is_stale():
-                logger.warning("Translation timed out for: %s", text[:50])
-                self._display.show_status("Translation timed out, skipping...")
-
-        timer = threading.Timer(timeout, _on_timeout)
-        timer.daemon = True
-        timer.start()
-
-        start = time.monotonic()
-        try:
-            tr = translator.translate(
+            future = self._translation_executor.submit(
+                self._translator.translate,
                 text,
                 self._config.stt.language,
                 self._config.translation.target_lang,
-                context,
-                is_stale=is_stale,
+                list(self._context),
+                is_stale=lambda: not self._active or time.monotonic() > deadline,
             )
+        except RuntimeError:
+            return  # Executor shut down during pipeline stop
+        self._pending.put((text, future, deadline))
+
+    def _display_loop(self) -> None:
+        while self._active:
+            try:
+                text, future, deadline = self._pending.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            self._display_when_ready(text, future, deadline)
+
+    def _display_when_ready(self, text: str, future: Future, deadline: float) -> None:
+        try:
+            tr = future.result(timeout=max(0.0, deadline - time.monotonic()))
+        except (FutureTimeoutError, CancelledError):
+            tr = None
         except Exception:
             logger.exception("Translation failed")
             if self._active:
                 self._display.show_status("Translation error")
             return
-        finally:
-            done.set()
-            timer.cancel()
 
         if not self._active:
             return
-        if time.monotonic() - start > timeout:
-            logger.debug("Discarding late translation for: %s", text[:50])
-            return
-        if is_stale() or not tr.translation:
-            logger.debug("Skipping stale/empty translation for: %s", text[:50])
+        if tr is None or not tr.translation:
+            # Still show what was said rather than losing the line
+            logger.warning("Translation timed out for: %s", text[:50])
+            self._display.show_translation(
+                TranslationResult(source=text, romaji="", translation="(translation timed out)")
+            )
             return
         self._context.append(tr.translation)
         self._display.show_translation(tr)

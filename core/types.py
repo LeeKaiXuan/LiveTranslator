@@ -16,6 +16,7 @@ class AudioSourceType(str, Enum):
 
 class STTEngineType(str, Enum):
     FASTER_WHISPER = "faster_whisper"
+    HAAS = "haas"
     GOOGLE = "google"
     VOSK = "vosk"
 

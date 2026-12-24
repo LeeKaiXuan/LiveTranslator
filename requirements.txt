@@ -4,6 +4,7 @@ pyaudiowpatch>=0.2.12
 faster-whisper>=1.0.0
 nvidia-cublas-cu12
 numpy
+httpx
 
 # Config
 pydantic>=2.0

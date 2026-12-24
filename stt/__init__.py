@@ -20,6 +20,9 @@ def get_engine_class(engine_type: STTEngineType):
     if engine_type == STTEngineType.FASTER_WHISPER:
         from stt.faster_whisper_stt import FasterWhisperSTT
         return FasterWhisperSTT
+    elif engine_type == STTEngineType.HAAS:
+        from stt.haas_stt import HaasSTT
+        return HaasSTT
     elif engine_type == STTEngineType.GOOGLE:
         from stt.google_stt import GoogleSTT
         return GoogleSTT

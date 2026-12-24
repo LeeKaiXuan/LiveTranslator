@@ -25,16 +25,28 @@
       margin-bottom: 10px;
     }
     .tab-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       padding: 8px 10px;
       cursor: pointer;
       border-bottom: 1px solid #313244;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
     .tab-item:last-child { border-bottom: none; }
     .tab-item:hover { background: #313244; }
     .tab-item.selected { background: #45475a; color: #89b4fa; }
+    .tab-title {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tab-item.capturing .tab-title { color: #a6e3a1; }
+    .badge {
+      color: #a6e3a1;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
     .controls {
       display: flex;
       gap: 8px;

@@ -79,6 +79,11 @@ class SettingsWindow:
         self._build_translation_tab(trans_frame)
         trans_frame.after(100, lambda: _bind_scroll_children(trans_frame))
 
+        # Vocabulary tab
+        vocabulary_frame = ttk.Frame(notebook, padding=10)
+        notebook.add(vocabulary_frame, text="Vocabulary")
+        self._build_vocabulary_tab(vocabulary_frame)
+
         # Display tab
         display_frame = ttk.Frame(notebook, padding=10)
         notebook.add(display_frame, text="Display")
@@ -181,7 +186,7 @@ class SettingsWindow:
         )
         self._stt_engine_combo.grid(row=0, column=1, sticky=tk.W, pady=5, padx=5)
         self._stt_engine_combo.bind("<<ComboboxSelected>>", self._on_stt_engine_changed)
-        tip(self._stt_engine_combo, "faster_whisper: Best accuracy, runs locally on GPU/CPU\ngoogle: Cloud-based, simple but has rate limits\nvosk: Lightweight offline (not yet implemented)")
+        tip(self._stt_engine_combo, "haas: Japanese only, local, fast, ~0.7 GB VRAM, uses the Vocabulary tab\nfaster_whisper: Many languages, local, ~4 GB VRAM for large-v3\ngoogle: Cloud-based, simple but has rate limits\nvosk: Lightweight offline (not yet implemented)")
 
         # Model size (dynamic based on engine)
         ttk.Label(frame, text="Model:").grid(row=1, column=0, sticky=tk.W, pady=5)
@@ -216,18 +221,18 @@ class SettingsWindow:
 
         sc = self._config.stt
 
-        ttk.Label(adv_frame, text="Chunk Duration (s):").grid(row=0, column=0, sticky=tk.W, pady=2)
-        self._chunk_duration_var = tk.DoubleVar(value=sc.chunk_duration)
-        w = ttk.Spinbox(adv_frame, textvariable=self._chunk_duration_var, from_=1.0, to=30.0,
-                     increment=0.5, width=8)
+        ttk.Label(adv_frame, text="Max Sentence (s):").grid(row=0, column=0, sticky=tk.W, pady=2)
+        self._max_speech_var = tk.DoubleVar(value=sc.max_speech_s)
+        w = ttk.Spinbox(adv_frame, textvariable=self._max_speech_var, from_=3.0, to=28.0,
+                     increment=1.0, width=8)
         w.grid(row=0, column=1, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Seconds of audio buffered before sending to Whisper.\nSmaller = lower latency but less context.\nLarger = better accuracy but more delay.")
+        tip(w, "Audio is recognized at each pause in speech.\nWithout a pause, it is cut after this many seconds.\nSmaller = less delay for non-stop talkers.\nLarger = fewer sentences cut in half.")
 
         ttk.Label(adv_frame, text="Beam Size:").grid(row=0, column=2, sticky=tk.W, pady=2, padx=(15, 0))
         self._beam_size_var = tk.IntVar(value=sc.beam_size)
         w = ttk.Spinbox(adv_frame, textvariable=self._beam_size_var, from_=1, to=10, width=5)
         w.grid(row=0, column=3, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Number of candidate transcriptions explored.\nHigher = more accurate but slower.\n1 = fastest, 5 = default, 10 = most thorough.")
+        tip(w, "Whisper only. Number of candidate transcriptions explored.\nHigher = more accurate but slower.\n1 = fastest, 5 = default, 10 = most thorough.")
 
         ttk.Label(adv_frame, text="VAD Sensitivity:").grid(row=1, column=0, sticky=tk.W, pady=2)
         self._vad_threshold_var = tk.DoubleVar(value=sc.vad_threshold)
@@ -248,7 +253,7 @@ class SettingsWindow:
         w = ttk.Spinbox(adv_frame, textvariable=self._vad_min_silence_var, from_=100, to=2000,
                      increment=50, width=8)
         w.grid(row=2, column=3, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Silence duration needed to split speech segments (ms).\nLower = splits more often (shorter sentences).\nHigher = groups speech into longer chunks.")
+        tip(w, "Pause that ends a sentence and sends it off (ms).\nLower = subtitles appear sooner, but sentences split more often.\nHigher = more complete sentences, but later.")
 
         ttk.Label(adv_frame, text="Speech Pad (ms):").grid(row=3, column=0, sticky=tk.W, pady=2)
         self._vad_speech_pad_var = tk.IntVar(value=sc.vad_speech_pad_ms)
@@ -262,7 +267,7 @@ class SettingsWindow:
         w = ttk.Spinbox(adv_frame, textvariable=self._no_speech_var, from_=0.1, to=1.0,
                      increment=0.05, width=8, format="%.2f")
         w.grid(row=3, column=3, sticky=tk.W, pady=2, padx=5)
-        tip(w, "Drop segments where Whisper thinks there's no speech.\nSegments with no_speech_prob above this are filtered.\nLower = stricter filtering, may drop real speech.\nHigher = keeps more, but may include hallucinations.")
+        tip(w, "Whisper only. Drops text when Whisper suspects there was no\nspeech and is also unsure of the words.\nLower = stricter filtering.\nHigher = keeps more, but may include hallucinations.")
 
     def _on_audio_source_changed(self, _event=None) -> None:
         self._update_process_list_state()
@@ -307,7 +312,8 @@ class SettingsWindow:
         models = get_available_models(engine_type)
         self._model_size_combo["values"] = models
         if self._model_size_var.get() not in models and models:
-            self._model_size_var.set(models[-1])  # default to largest
+            saved = self._config.stt.model_size
+            self._model_size_var.set(saved if saved in models else models[0])
 
         # Update language list
         supported_codes = get_supported_languages(engine_type)
@@ -359,7 +365,7 @@ class SettingsWindow:
         self._prompt_text.configure(yscrollcommand=prompt_scroll.set)
         self._prompt_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         prompt_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        tip(self._prompt_text, "The system prompt sent to the translation model.\nSelect a template to load a preset, or edit freely.\nEdits override the selected template.")
+        tip(self._prompt_text, "The system prompt sent to the translation model.\nSelect a template to load a preset, or edit freely.\nEdits override the selected template.\nNot used by Hy-MT models, which have a fixed prompt.")
         self._load_prompt_text()
 
         row += 1
@@ -378,7 +384,7 @@ class SettingsWindow:
         w = ttk.Spinbox(timeout_ctx_row, textvariable=self._context_window_var,
                          from_=0, to=10, width=4)
         w.pack(side=tk.LEFT, padx=5)
-        tip(w, "Previous translations sent as context.\n0 = each line translated independently.")
+        tip(w, "Previous translations sent as context.\n0 = each line translated independently.\nNot used by Hy-MT models.")
 
         # -- Backend-specific sections --
         self._backend_frames = {}
@@ -472,12 +478,27 @@ class SettingsWindow:
                 labels = {"ollama": "Ollama (Local)", "gemini": "Gemini (Cloud)", "openai": "OpenAI (Cloud)"}
                 lf.config(text=labels.get(name, name))
 
+    def _build_vocabulary_tab(self, frame: ttk.Frame) -> None:
+        ttk.Label(
+            frame,
+            text="Names and terms, one per line:   source | readings | translation\n"
+            "Example:   シマジロウ | しまじろう | 巧虎\n\n"
+            "Readings are how the name sounds, in kana, separated by commas. Leave them\n"
+            "empty to derive them; add them for unusual kanji. The haas engine uses them to\n"
+            "recognize the name. The translation is used by every translation backend.\n"
+            "Keep the list short (about 20): each entry can also be misheard as another word.",
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 8))
+        self._glossary_text = tk.Text(frame, font=("Microsoft JhengHei", 11), wrap=tk.NONE)
+        self._glossary_text.pack(fill=tk.BOTH, expand=True)
+        self._glossary_text.insert("1.0", self._config.glossary)
+
     def _build_display_tab(self, frame: ttk.Frame) -> None:
-        ttk.Label(frame, text="Opacity (0.1-1.0):").grid(row=0, column=0, sticky=tk.W, pady=5)
+        ttk.Label(frame, text="Background Opacity (0.1-1.0):").grid(row=0, column=0, sticky=tk.W, pady=5)
         self._opacity_var = tk.DoubleVar(value=self._config.display.opacity)
         w = ttk.Scale(frame, variable=self._opacity_var, from_=0.1, to=1.0, orient=tk.HORIZONTAL)
         w.grid(row=0, column=1, sticky=tk.EW, pady=5, padx=5)
-        tip(w, "Window transparency.\n0.1 = nearly invisible\n0.85 = default\n1.0 = fully opaque")
+        tip(w, "How solid the background is. The text always stays opaque.\n0.1 = nearly invisible\n0.85 = default\n1.0 = fully opaque")
 
         ttk.Label(frame, text="Font Size (Translation):").grid(row=1, column=0, sticky=tk.W, pady=5)
         self._font_size_var = tk.IntVar(value=self._config.display.font_size_translation)
@@ -615,10 +636,11 @@ class SettingsWindow:
 
         # STT
         c.stt.engine = STTEngineType(self._stt_engine_var.get())
-        c.stt.model_size = self._model_size_var.get()
+        if c.stt.engine == STTEngineType.FASTER_WHISPER:
+            c.stt.model_size = self._model_size_var.get()
         lang_display = self._language_display_var.get()
         c.stt.language = self._lang_code_map.get(lang_display, lang_display.split(" - ")[0] if " - " in lang_display else lang_display)
-        c.stt.chunk_duration = self._chunk_duration_var.get()
+        c.stt.max_speech_s = self._max_speech_var.get()
         c.stt.beam_size = self._beam_size_var.get()
         c.stt.vad_threshold = round(self._vad_threshold_var.get(), 2)
         c.stt.vad_min_speech_ms = self._vad_min_speech_var.get()
@@ -645,6 +667,9 @@ class SettingsWindow:
         c.translation.gemini_model = self._gemini_model_var.get()
         c.translation.openai_api_key = self._openai_key_var.get()
         c.translation.openai_model = self._openai_model_var.get()
+
+        # Vocabulary
+        c.glossary = self._glossary_text.get("1.0", tk.END).strip()
 
         # Display
         c.display.opacity = self._opacity_var.get()

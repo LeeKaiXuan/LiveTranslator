@@ -6,7 +6,7 @@ from typing import Optional
 from audio.base import AudioSource
 from audio.process_capture import ProcessCaptureSource
 from audio.wasapi_loopback import WasapiLoopbackSource
-from core.config import CONFIG_FILE, AudioConfig, load_config, save_config
+from core.config import AudioConfig, get_config_path, load_config, save_config
 from core.types import AudioDevice, AudioSourceType, ProcessInfo
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ def create_audio_source(config: AudioConfig) -> AudioSource:
             config.device_id = None
             try:
                 # Persist the fallback so the next launch skips the retry
-                if CONFIG_FILE.exists():
+                if get_config_path().exists():
                     app_config = load_config()
                     app_config.audio.source_type = AudioSourceType.WASAPI_LOOPBACK
                     app_config.audio.device_id = None

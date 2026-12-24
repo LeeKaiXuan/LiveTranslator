@@ -62,7 +62,7 @@ class ChromeTabCaptureSource(AudioSource):
 
         async with websockets.asyncio.server.serve(
             self._handle_client,
-            "0.0.0.0",
+            "127.0.0.1",  # the extension runs on this machine; stay off the network
             self._port,
         ) as server:
             logger.info("WebSocket server listening on ws://localhost:%d", self._port)

@@ -2,7 +2,7 @@
 
 Real-time audio translation subtitle overlay for Windows.
 
-Captures audio from any application (browser, media player, video call, game), a single browser tab, or system-wide, transcribes speech using faster-whisper, translates to Traditional Chinese via Ollama/Gemini/OpenAI, and displays floating subtitles on your screen. Works with any audio source — live streams, recorded videos, meetings, podcasts, and more.
+Captures audio from any application (browser, media player, video call, game), a single browser tab, or system-wide, transcribes speech using Haas (Japanese) or faster-whisper, translates to Traditional Chinese via a local model (Hy-MT3/Ollama), Gemini or OpenAI, and displays floating subtitles on your screen. Works with any audio source — live streams, recorded videos, meetings, podcasts, and more.
 
 ---
 
@@ -60,6 +60,23 @@ Choose **one** of the following:
 > - **Do NOT** upload `config.yaml` to GitHub, forums, or issue trackers
 > - Add `config.yaml` to your `.gitignore` if using version control
 > - If you accidentally leak a key, revoke it immediately from the provider's dashboard and generate a new one
+
+### Local models: Haas + Hy-MT3 (recommended for Japanese)
+
+Recognition and translation both run on your GPU, free and offline, in about 3.4 GB of VRAM. Everything goes in the `models/` folder. In PowerShell, from the project folder:
+
+```powershell
+mkdir models
+curl.exe -L -o models/speech.zip https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-windows-x64-vulkan.zip
+Expand-Archive models/speech.zip models/speechcpp
+curl.exe -L -o models/Haas-629M-ja-v1.5-Q8_0.gguf https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q8_0.gguf
+curl.exe -L -o models/Hy-MT3-1.8B-Q8_0.gguf https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q8_0.gguf
+ollama create hy-mt3:1.8b -f ollama/Hy-MT3-1.8B.Modelfile
+```
+
+`ollama create` copies the Hy-MT3 file, so `models/Hy-MT3-1.8B-Q8_0.gguf` and `models/speech.zip` can be deleted afterwards.
+
+Then in Settings, choose STT engine `haas` and translation backend `ollama` with model `hy-mt3:1.8b`. Any Ollama model with `hy-mt` in its name is prompted the way these models expect; the prompt template and context window are not used for them.
 
 ### Step 4 (Optional): Install Chrome Tab Capture Extension
 
@@ -151,11 +168,21 @@ All settings are saved to `config.yaml` and can be edited via the Settings GUI o
 ### STT Tab
 | Setting | Description |
 |---------|-------------|
-| Engine | `faster_whisper` (recommended) |
-| Model Size | `tiny`, `base`, `small`, `medium`, `large-v3` |
-| Language | `ja` (Japanese) |
+| Engine | `haas` (Japanese only, fast, ~0.7 GB VRAM) or `faster_whisper` (many languages, ~4 GB for `large-v3`) |
+| Model Size | faster_whisper: `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo` |
+| Language | Language of the audio |
+| Max Sentence | Audio is recognized at each pause in speech; without one, it is cut after this many seconds |
+| Min Silence | How long a pause must be to end a sentence. Lower = sooner, higher = more complete sentences |
 
-> Larger models = better accuracy but slower. `large-v3` is recommended if you have a GPU.
+> With `faster_whisper`, larger models = better accuracy but slower. `large-v3` is recommended if you have a GPU.
+
+### Vocabulary Tab
+
+Names and terms, one per line: `source | readings | translation`, e.g. `シマジロウ | しまじろう | 巧虎`.
+
+- **Readings** (kana, separated by commas) let the `haas` engine recognize the name. Leave them empty to derive them automatically; add them for unusual kanji.
+- **Translation** is used by every translation backend.
+- Keep the list short (about 20): each entry can also be misheard as another word.
 
 ### Translation Tab
 | Setting | Description |
@@ -167,7 +194,7 @@ All settings are saved to `config.yaml` and can be edited via the Settings GUI o
 ### Display Tab
 | Setting | Description |
 |---------|-------------|
-| Opacity | Window transparency (0.1 to 1.0) |
+| Background Opacity | How solid the background is (0.1 to 1.0). The text always stays opaque |
 | Font Size | Translation text size |
 | History Count | Number of previous translations shown |
 | Click-through | Allow clicking through the overlay |
@@ -184,11 +211,11 @@ Captures audio from a **single application** using Windows WASAPI per-process lo
 
 Captures **all system audio**. Simpler setup but captures everything including game sounds, notifications, etc.
 
-### Chrome Tab Capture (Single Browser Tab)
+### Chrome Tab Capture (Browser Tabs)
 
-Captures audio from a **single browser tab** using a Chrome extension. Perfect when you have multiple tabs playing audio (e.g. two YouTube streams) and only want to translate one.
+Captures audio from **individual browser tabs** using a Chrome extension. Perfect when you have multiple tabs playing audio (e.g. two YouTube streams) and want to translate a specific one — or several at once (see [Dual-Stream](#dual-stream-translate-two-tabs-at-once-experimental) below).
 
-> **Note:** Per-process capture (`process` mode) cannot distinguish between browser tabs because all tabs share the same process. Chrome Tab mode solves this by using the Chrome `tabCapture` API to isolate a single tab's audio.
+> **Note:** Per-process capture (`process` mode) cannot distinguish between browser tabs because all tabs share the same process. Chrome Tab mode solves this by using the Chrome `tabCapture` API to isolate each tab's audio.
 
 #### Setup
 
@@ -203,14 +230,38 @@ Captures audio from a **single browser tab** using a Chrome extension. Perfect w
 2. Click the **LiveTranslator Tab Capture** extension icon in Chrome's toolbar
 3. Select the tab you want to capture from the list
 4. Click **Start Capture**
-5. The popup shows "Capturing audio" — you can **close the popup safely**, capture continues in the background
+5. Tabs being captured show a green `● :port` badge — you can **close the popup safely**, capture continues in the background
 6. Audio from only the selected tab is transcribed and translated
-7. To stop, click the extension icon again and click **Stop Capture**
+7. To stop, click the extension icon, select the capturing tab, and click **Stop Capture**
 
 > **Tips:**
 > - You can still hear the tab's audio normally while capturing
-> - The WebSocket port in Settings must match the port shown in the extension popup (default: 8765)
+> - Each capture streams to its own port — one LiveTranslator instance per port. The port field suggests the next free port automatically (default: 8765)
 > - If connection fails, make sure LiveTranslator is running with `chrome_tab` source selected before clicking Start Capture in the extension
+
+---
+
+## Dual-Stream: Translate Two Tabs at Once (experimental)
+
+Run two LiveTranslator instances, each with its own config file, overlay window, and WebSocket port:
+
+```bash
+python main.py                          # instance 1: config.yaml  (port 8765)
+python main.py --config config2.yaml    # instance 2: config2.yaml (port 8766)
+```
+
+Then in the extension popup, start a capture on the first tab with port `8765` and on the second tab with port `8766`.
+
+The second config file should differ from the first in:
+
+| Setting | Why |
+|---|---|
+| `audio.ws_port: 8766` | Each capture needs its own port |
+| `hotkeys.enabled: false` | Global hotkeys are system-wide; only one instance may own them |
+| `display.position_x/y` | So the two overlays don't stack |
+| `stt.engine: haas` | Best set in **both** instances: two `large-v3` models don't fit in 8 GB VRAM. For other languages, use `large-v3-turbo` in both |
+
+Each instance writes its own log file (`logs/app-<config-name>.log`).
 
 ---
 
@@ -234,7 +285,9 @@ Captures audio from a **single browser tab** using a Chrome extension. Perfect w
 - Check GPU/CUDA drivers are installed correctly
 
 ### Translation errors
-- **Ollama**: Make sure Ollama is running (`ollama serve`)
+- **Ollama**: Started automatically if it is installed on this computer. Check that the model exists (`ollama list`)
+- **"(translation timed out)"**: The line took longer than Settings → Translation → Timeout; the original text is still shown
+- **Gemini 402**: The API key's project uses prepaid billing and its credits are used up
 - **Gemini/OpenAI**: Verify your API key is correct in Settings
 - Check the console output for detailed error messages
 
@@ -346,9 +399,12 @@ LiveTranslator/
 │   └── processor.js           # AudioWorklet PCM processor
 │
 ├── stt/                 # Speech-to-text
+│   ├── segmenter.py     # Cuts audio into sentences at pauses
+│   ├── haas_stt.py      # Haas via a local speech.cpp process
 │   └── faster_whisper_stt.py
 │
 ├── translation/         # Translation engines
+│   ├── hy_mt.py         # Hy-MT models via Ollama
 │   ├── ollama.py
 │   ├── gemini.py
 │   ├── openai_translator.py
@@ -367,6 +423,7 @@ LiveTranslator/
 │   └── hooks.py
 │
 └── utils/               # Utilities
+    ├── glossary.py      # Shared vocabulary
     ├── romaji.py
     ├── json_parse.py
     └── log.py

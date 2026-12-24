@@ -31,3 +31,11 @@ def to_romaji(text: str) -> str:
     except Exception:
         logger.exception("Romaji conversion failed")
         return ""
+
+
+def to_hiragana(text: str) -> str:
+    """Convert Japanese text to hiragana using pykakasi."""
+    kakasi = _get_kakasi()
+    if kakasi is None:
+        return ""
+    return "".join(item["hira"] for item in kakasi.convert(text))

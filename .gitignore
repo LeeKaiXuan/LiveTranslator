@@ -1,6 +1,9 @@
 # API keys and user config
 config.yaml
 
+# Downloaded models
+models/
+
 # Logs
 logs/
 

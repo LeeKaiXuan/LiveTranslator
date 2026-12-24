@@ -4,6 +4,7 @@ import ctypes
 import logging
 import platform
 import tkinter as tk
+import tkinter.font as tkfont
 from collections import deque
 from datetime import datetime
 from typing import Optional
@@ -17,10 +18,19 @@ logger = logging.getLogger(__name__)
 GRIP = 8  # pixels from edge to trigger resize
 MIN_WIDTH = 300
 MIN_HEIGHT = 150
+PADDING = 10
+# Pixels of this color in the text window are fully transparent
+TRANSPARENT = "#010101"
+OUTLINE = "#000000"
 
 
 class SubtitleOverlay(Display):
-    """Tkinter always-on-top transparent subtitle overlay with drag-to-resize."""
+    """Tkinter always-on-top transparent subtitle overlay with drag-to-resize.
+
+    Opacity applies to a whole window, so there are two: the root window is
+    the see-through background, and the text is drawn in a second window on
+    top of it that stays opaque.
+    """
 
     def __init__(self, config: DisplayConfig, on_right_click: Optional[callable] = None,
                  on_geometry_changed: Optional[callable] = None) -> None:
@@ -33,14 +43,9 @@ class SubtitleOverlay(Display):
         self._drag_data = {"x": 0, "y": 0, "mode": "move"}
         self._scroll_offset = 0
 
-        # UI elements
-        self._current_zh_label: Optional[tk.Label] = None
-        self._current_ja_label: Optional[tk.Label] = None
-        self._current_romaji_label: Optional[tk.Label] = None
-        self._current_ts_label: Optional[tk.Label] = None
-        self._history_frame: Optional[tk.Frame] = None
-        self._status_label: Optional[tk.Label] = None
-        self._main_frame: Optional[tk.Frame] = None
+        self._status = ""
+        self._text_window: Optional[tk.Toplevel] = None
+        self._canvas: Optional[tk.Canvas] = None
 
     def build(self, root: tk.Tk) -> None:
         """Build the overlay UI. Must be called from the main thread."""
@@ -63,88 +68,30 @@ class SubtitleOverlay(Display):
                     and c.position_y + min_visible > 0 and c.position_y < sh):
                 root.geometry(f"+{c.position_x}+{c.position_y}")
 
-        # Mouse bindings for move + resize
-        root.bind("<Motion>", self._on_mouse_move)
-        root.bind("<Button-1>", self._on_press)
-        root.bind("<B1-Motion>", self._on_drag)
-        root.bind("<ButtonRelease-1>", self._on_drag_end)
-        root.bind("<Button-3>", self._on_context_menu)
-        root.bind("<MouseWheel>", self._on_scroll)
+        # Text window: covers the background window exactly
+        self._text_window = tk.Toplevel(root, bg=TRANSPARENT)
+        self._text_window.overrideredirect(True)
+        self._text_window.attributes("-topmost", True)
+        self._text_window.attributes("-transparentcolor", TRANSPARENT)
+        self._canvas = tk.Canvas(self._text_window, bg=TRANSPARENT, highlightthickness=0)
+        self._canvas.pack(fill=tk.BOTH, expand=True)
+        root.bind("<Configure>", self._on_configure)
+        if platform.system() == "Windows":
+            self._keep_text_above_background()
 
-        # Main container
-        self._main_frame = tk.Frame(root, bg=c.color_background)
-        self._main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        # Current translation
-        self._current_zh_label = tk.Label(
-            self._main_frame,
-            text="Waiting for audio...",
-            font=(c.font_family, c.font_size_translation, "bold"),
-            fg=c.color_translation,
-            bg=c.color_background,
-            wraplength=c.width - 40,
-            justify=tk.LEFT,
-            anchor=tk.W,
-        )
-        self._current_zh_label.pack(fill=tk.X, pady=(0, 2))
-
-        self._current_ja_label = tk.Label(
-            self._main_frame,
-            text="",
-            font=(c.font_family, c.font_size_source),
-            fg=c.color_source,
-            bg=c.color_background,
-            wraplength=c.width - 40,
-            justify=tk.LEFT,
-            anchor=tk.W,
-        )
-        self._current_ja_label.pack(fill=tk.X, pady=(0, 2))
-
-        self._current_romaji_label = tk.Label(
-            self._main_frame,
-            text="",
-            font=("Arial", c.font_size_romaji, "italic"),
-            fg=c.color_romaji,
-            bg=c.color_background,
-            wraplength=c.width - 40,
-            justify=tk.LEFT,
-            anchor=tk.W,
-        )
-        self._current_romaji_label.pack(fill=tk.X, pady=(0, 2))
-
-        # Timestamp for current translation (right-aligned)
-        self._current_ts_label = tk.Label(
-            self._main_frame,
-            text="",
-            font=("Arial", 9),
-            fg="#888888",
-            bg=c.color_background,
-            anchor=tk.W,
-        )
-        self._current_ts_label.pack(fill=tk.X, pady=(0, 2))
-
-        # Separator
-        separator = tk.Frame(self._main_frame, height=1, bg="#444444")
-        separator.pack(fill=tk.X, pady=5)
-
-        # Status label
-        self._status_label = tk.Label(
-            self._main_frame,
-            text="",
-            font=(c.font_family, 9),
-            fg="#ffff00",
-            bg=c.color_background,
-            anchor=tk.W,
-        )
-        self._status_label.pack(fill=tk.X, pady=(0, 3))
-
-        # History frame
-        self._history_frame = tk.Frame(self._main_frame, bg=c.color_background)
-        self._history_frame.pack(fill=tk.BOTH, expand=True)
+        # Mouse bindings for move + resize. The text window only gets the
+        # mouse on the letters themselves; elsewhere it falls through to root.
+        for window in (root, self._text_window):
+            window.bind("<Motion>", self._on_mouse_move)
+            window.bind("<Button-1>", self._on_press)
+            window.bind("<B1-Motion>", self._on_drag)
+            window.bind("<ButtonRelease-1>", self._on_drag_end)
+            window.bind("<Button-3>", self._on_context_menu)
+            window.bind("<MouseWheel>", self._on_scroll)
 
         # Click-through mode (must be after window is fully built)
         if c.click_through and platform.system() == "Windows":
-            root.after(100, lambda: self._set_click_through(root, True))
+            root.after(100, self.set_click_through, True)
 
     # ── Live config update ──────────────────────────────────────────
 
@@ -152,7 +99,7 @@ class SubtitleOverlay(Display):
         """Apply new display settings to the live window."""
         if self._root is None:
             return
-        self._root.after(0, self._apply_config, config)
+        self._schedule(self._apply_config, config)
 
     def _apply_config(self, config: DisplayConfig) -> None:
         old_click_through = self._config.click_through
@@ -167,100 +114,61 @@ class SubtitleOverlay(Display):
         root.attributes("-alpha", c.opacity)
 
         root.configure(bg=c.color_background)
-        if self._main_frame:
-            self._main_frame.configure(bg=c.color_background)
-        if self._history_frame:
-            self._history_frame.configure(bg=c.color_background)
-
-        wrap = root.winfo_width() - 40
-        if self._current_zh_label:
-            self._current_zh_label.config(
-                font=(c.font_family, c.font_size_translation, "bold"),
-                fg=c.color_translation,
-                bg=c.color_background,
-                wraplength=wrap,
-            )
-        if self._current_ja_label:
-            self._current_ja_label.config(
-                font=(c.font_family, c.font_size_source),
-                fg=c.color_source,
-                bg=c.color_background,
-                wraplength=wrap,
-            )
-        if self._current_romaji_label:
-            self._current_romaji_label.config(
-                font=("Arial", c.font_size_romaji, "italic"),
-                fg=c.color_romaji,
-                bg=c.color_background,
-                wraplength=wrap,
-            )
-        if self._current_ts_label:
-            self._current_ts_label.config(bg=c.color_background)
-        if self._status_label:
-            self._status_label.config(bg=c.color_background)
-
         # Click-through toggle
         if c.click_through != old_click_through and platform.system() == "Windows":
-            self._set_click_through(root, c.click_through)
+            self.set_click_through(c.click_through)
 
-        self._rebuild_history()
+        self._render()
 
         logger.info("Display config applied (opacity=%.2f, font=%dpt)", c.opacity, c.font_size_translation)
+
+    def _schedule(self, func, *args) -> None:
+        """Run func on the UI thread. Other threads may still call this while
+        the application is quitting; the update is then pointless."""
+        try:
+            self._root.after(0, func, *args)
+        except (RuntimeError, tk.TclError):
+            logger.debug("Window is closing, dropped %s", func.__name__)
 
     # ── Display interface ──────────────────────────────────────────
 
     def show_translation(self, result: TranslationResult) -> None:
         if self._root is None:
             return
-        self._root.after(0, self._update_translation, result)
+        self._schedule(self._update_translation, result)
 
     @staticmethod
     def _format_time(ts: float) -> str:
         return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
 
     def _update_translation(self, result: TranslationResult) -> None:
-        if self._current_zh_label is None:
-            return
-        self._current_zh_label.config(text=result.translation)
-        self._current_ja_label.config(text=result.source)
-        self._current_romaji_label.config(text=result.romaji)
-        self._current_ts_label.config(text=self._format_time(result.timestamp))
-        self._status_label.config(text="")
+        self._status = ""
         self._scroll_offset = 0
         self._history.insert(0, result)
         # Keep a generous buffer so there's meaningful content to scroll through
         if len(self._history) > 200:
             self._history = self._history[:200]
-        self._rebuild_history()
+        self._render()
 
     def show_status(self, message: str) -> None:
         if self._root is None:
             return
-        self._root.after(0, self._update_status, message)
+        self._schedule(self._update_status, message)
 
     def _update_status(self, message: str) -> None:
-        if self._status_label:
-            self._status_label.config(text=message)
+        self._status = message
+        self._render()
 
     def clear(self) -> None:
         if self._root is None:
             return
-        self._root.after(0, self._clear_display)
+        self._schedule(self._clear_display)
 
     def _clear_display(self) -> None:
-        if self._current_zh_label:
-            self._current_zh_label.config(text="Waiting for audio...")
-        if self._current_ja_label:
-            self._current_ja_label.config(text="")
-        if self._current_romaji_label:
-            self._current_romaji_label.config(text="")
-        if self._current_ts_label:
-            self._current_ts_label.config(text="")
-        if self._status_label:
-            self._status_label.config(text="")
+        self._status = ""
         self._history.clear()
         self._scroll_offset = 0
-        self._rebuild_history()
+        self._render()
 
     def _max_history(self) -> int:
         """Calculate how many history entries fit based on current window height."""
@@ -284,59 +192,75 @@ class SubtitleOverlay(Display):
             self._scroll_offset = max(0, self._scroll_offset - 1)
         else:
             self._scroll_offset = min(max_offset, self._scroll_offset + 1)
-        self._rebuild_history()
+        self._render()
 
-    def _rebuild_history(self) -> None:
-        if self._history_frame is None or self._root is None:
+    # ── Drawing ────────────────────────────────────────────────────
+
+    def _on_configure(self, event: tk.Event) -> None:
+        """Keep the text window on top of the background window."""
+        if event.widget is not self._root:
+            return
+        self._text_window.geometry(f"{event.width}x{event.height}+{event.x}+{event.y}")
+        if int(self._canvas.cget("width")) != event.width or int(self._canvas.cget("height")) != event.height:
+            self._canvas.config(width=event.width, height=event.height)
+            self._render()
+
+    def _draw_text(self, x: int, y: int, text: str, font: tuple, color: str,
+                   outline: int = 1) -> int:
+        """Draw outlined text, wrapped at the window edge. Returns its bottom y."""
+        width = max(1, self._root.winfo_width() - x - PADDING)
+        offsets = [(dx, dy) for dx in (-outline, 0, outline) for dy in (-outline, 0, outline)
+                   if dx or dy]
+        for dx, dy in offsets:
+            self._canvas.create_text(x + dx, y + dy, text=text, font=font, fill=OUTLINE,
+                                     width=width, anchor=tk.NW)
+        item = self._canvas.create_text(x, y, text=text, font=font, fill=color,
+                                        width=width, anchor=tk.NW)
+        return self._canvas.bbox(item)[3]
+
+    def _render(self) -> None:
+        if self._canvas is None or self._root is None:
             return
         c = self._config
-        wrap = self._root.winfo_width() - 40
-        max_show = self._max_history()
+        self._canvas.delete("all")
+        x, y = PADDING, PADDING
 
-        # Clamp scroll offset
+        # Current translation
+        title_font = (c.font_family, c.font_size_translation, "bold")
+        if self._history:
+            current = self._history[0]
+            y = self._draw_text(x, y, current.translation, title_font, c.color_translation, 2) + 2
+            y = self._draw_text(x, y, current.source, (c.font_family, c.font_size_source),
+                                c.color_source) + 2
+            if current.romaji:
+                y = self._draw_text(x, y, current.romaji, ("Arial", c.font_size_romaji, "italic"),
+                                    c.color_romaji) + 2
+            y = self._draw_text(x, y, self._format_time(current.timestamp), ("Arial", 9),
+                                c.color_romaji) + 2
+        else:
+            y = self._draw_text(x, y, "Waiting for audio...", title_font, c.color_translation, 2) + 2
+
+        # Separator and status
+        y += 5
+        self._canvas.create_line(x, y, self._root.winfo_width() - PADDING, y, fill="#444444")
+        y = self._draw_text(x, y + 5, self._status, (c.font_family, 9), "#ffff00") + 3
+
+        # History: [0] is current, show offset slice of the rest
+        max_show = self._max_history()
         max_offset = max(0, len(self._history) - 1 - max_show)
         self._scroll_offset = min(self._scroll_offset, max_offset)
-
-        for widget in self._history_frame.winfo_children():
-            widget.destroy()
-
-        # [0] is current, show offset slice of history
         start = 1 + self._scroll_offset
+        time_font = tkfont.Font(root=self._root, font=("Arial", c.font_size_romaji))
+        time_width = time_font.measure("00:00:00") + 6
         for entry in self._history[start: start + max_show]:
-            # Row frame for timestamp + translation
-            row = tk.Frame(self._history_frame, bg=c.color_background)
-            row.pack(fill=tk.X, pady=(0, 1))
-
-            tk.Label(
-                row,
-                text=self._format_time(entry.timestamp),
-                font=("Arial", c.font_size_romaji),
-                fg="#666666",
-                bg=c.color_background,
-                anchor=tk.W,
-            ).pack(side=tk.LEFT, padx=(0, 6))
-
-            tk.Label(
-                row,
-                text=entry.translation,
-                font=(c.font_family, c.font_size_source),
-                fg="#bbbbbb",
-                bg=c.color_background,
-                wraplength=wrap - 70,
-                justify=tk.LEFT,
-                anchor=tk.W,
-            ).pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-            tk.Label(
-                self._history_frame,
-                text=entry.source,
-                font=(c.font_family, c.font_size_romaji + 1),
-                fg=c.color_romaji,
-                bg=c.color_background,
-                wraplength=wrap,
-                justify=tk.LEFT,
-                anchor=tk.W,
-            ).pack(fill=tk.X, pady=(0, 4))
+            if y > self._root.winfo_height():
+                break
+            self._draw_text(x, y + 3, self._format_time(entry.timestamp),
+                            ("Arial", c.font_size_romaji), c.color_romaji)
+            y = self._draw_text(x + time_width, y, entry.translation,
+                                (c.font_family, c.font_size_source), c.color_source) + 1
+            y = self._draw_text(x, y, entry.source, (c.font_family, c.font_size_romaji + 1),
+                                c.color_romaji) + 4
 
     # ── Edge detection ─────────────────────────────────────────────
 
@@ -387,8 +311,7 @@ class SubtitleOverlay(Display):
         """Update cursor when hovering near edges."""
         edge = self._get_edge(event)
         cursor = self._CURSOR_MAP.get(edge, "")
-        if self._root:
-            self._root.config(cursor=cursor)
+        event.widget.winfo_toplevel().config(cursor=cursor)
 
     # ── Press / Drag ───────────────────────────────────────────────
 
@@ -437,8 +360,6 @@ class SubtitleOverlay(Display):
                 ny = oy + (oh - nh)
 
         self._root.geometry(f"{nw}x{nh}+{nx}+{ny}")
-        self._update_wraplength(nw)
-        self._rebuild_history()
 
     def _on_drag_end(self, event: tk.Event) -> None:
         """Save window geometry to config after move or resize."""
@@ -452,35 +373,45 @@ class SubtitleOverlay(Display):
         if self._on_geometry_changed:
             self._on_geometry_changed(self._config)
 
-    def _update_wraplength(self, width: int) -> None:
-        """Update label wraplength after resize."""
-        wrap = width - 40
-        for label in (self._current_zh_label, self._current_ja_label, self._current_romaji_label):
-            if label:
-                label.config(wraplength=wrap)
-
     # ── Context menu ───────────────────────────────────────────────
 
     def _on_context_menu(self, event: tk.Event) -> None:
         if self._on_right_click:
             self._on_right_click(event)
 
+    # ── Visibility ─────────────────────────────────────────────────
+
+    def set_visible(self, visible: bool) -> None:
+        for window in (self._root, self._text_window):
+            window.deiconify() if visible else window.withdraw()
+
     # ── Click-through ──────────────────────────────────────────────
+
+    def set_click_through(self, enable: bool) -> None:
+        for window in (self._root, self._text_window):
+            self._set_click_through(window, enable)
 
     @staticmethod
     def _get_hwnd(root: tk.Tk) -> int:
         """Get the Win32 HWND for a tkinter window."""
         # Force window to exist
         root.update_idletasks()
-        wid = root.winfo_id()
-        # For overrideredirect windows, winfo_id() is already the top-level HWND.
-        # Verify by checking if it's a top-level window.
-        parent = ctypes.windll.user32.GetParent(wid)
-        if parent == 0:
-            # wid IS the top-level window
-            return wid
-        # Otherwise use the parent
-        return parent
+        GA_ROOT = 2
+        get_ancestor = ctypes.windll.user32.GetAncestor
+        get_ancestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        get_ancestor.restype = ctypes.c_void_p
+        return get_ancestor(root.winfo_id(), GA_ROOT)
+
+    def _keep_text_above_background(self) -> None:
+        """Make root the owner of the text window: Windows always keeps an
+        owned window above its owner. (Tk's transient() has no such effect
+        on borderless windows, and undoes this.)"""
+        GWLP_HWNDPARENT = -8
+        set_window_long = ctypes.windll.user32.SetWindowLongPtrW
+        set_window_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        set_window_long.restype = ctypes.c_void_p
+        set_window_long(self._get_hwnd(self._text_window), GWLP_HWNDPARENT, self._get_hwnd(self._root))
+        self._text_window.lift()
 
     @staticmethod
     def _set_click_through(root: tk.Tk, enable: bool = True) -> None:

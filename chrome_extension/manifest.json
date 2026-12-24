@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "LiveTranslator Tab Capture",
-  "version": "1.0",
-  "description": "Capture audio from a single browser tab for LiveTranslator",
+  "version": "1.1",
+  "description": "Capture audio from one or more browser tabs for LiveTranslator",
   "permissions": ["tabCapture", "tabs", "activeTab", "offscreen"],
   "action": {
     "default_popup": "popup.html",

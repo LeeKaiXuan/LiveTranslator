@@ -1,0 +1,10 @@
+# Create the model with:
+#   ollama create hy-mt3:1.8b -f ollama/Hy-MT3-1.8B.Modelfile
+# The template is needed: Ollama does not pick up the model's own.
+FROM ../models/Hy-MT3-1.8B-Q8_0.gguf
+TEMPLATE """<｜hy_begin▁of▁sentence｜><｜hy_User｜>{{ .Prompt }}<｜hy_Assistant｜>"""
+PARAMETER temperature 0
+PARAMETER repeat_penalty 1.05
+PARAMETER num_ctx 2048
+PARAMETER stop "<｜hy_place▁holder▁no▁2｜>"
+PARAMETER stop "<｜hy_User｜>"

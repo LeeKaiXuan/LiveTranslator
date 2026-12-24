@@ -13,6 +13,21 @@ logger = logging.getLogger(__name__)
 
 CONFIG_FILE = Path("config.yaml")
 
+# Active config path — overridable via --config so multiple instances can
+# run with separate settings (e.g. dual-stream translation).
+_config_path: Path = CONFIG_FILE
+
+
+def set_config_path(path: str | Path) -> None:
+    """Override the config file location. Call before load/save_config."""
+    global _config_path
+    _config_path = Path(path)
+    logger.info("Config path set to %s", _config_path)
+
+
+def get_config_path() -> Path:
+    return _config_path
+
 
 class AudioConfig(BaseModel):
     source_type: AudioSourceType = AudioSourceType.WASAPI_LOOPBACK
@@ -28,15 +43,19 @@ class STTConfig(BaseModel):
     model_size: str = "large-v3"
     api_key: str = ""
     # Whisper parameters
-    chunk_duration: float = 5.0  # seconds per chunk sent to whisper
     beam_size: int = 5
-    # VAD parameters
+    # Haas parameters (paths are relative to the project folder)
+    haas_executable: str = "models/speechcpp/speech.exe"
+    haas_model: str = "models/Haas-629M-ja-v1.5-Q8_0.gguf"
+    # Segmentation: audio is cut into utterances at pauses
+    max_speech_s: float = 12.0  # longer utterances are cut at a quiet moment
     vad_threshold: float = 0.3  # lower = more sensitive (0.0-1.0)
     vad_min_speech_ms: int = 100  # minimum speech duration to keep
-    vad_min_silence_ms: int = 500  # silence duration to split segments
+    vad_min_silence_ms: int = 400  # pause that ends an utterance
     vad_speech_pad_ms: int = 300  # padding around detected speech
-    # Hallucination filter
-    no_speech_threshold: float = 0.7  # drop segments above this no_speech_prob
+    # Whisper hallucination filter: above this no_speech_prob, segments are
+    # dropped if Whisper is also unsure of the words
+    no_speech_threshold: float = 0.7
 
 
 class TranslationConfig(BaseModel):
@@ -49,7 +68,7 @@ class TranslationConfig(BaseModel):
     custom_prompt: str = ""  # If non-empty, overrides prompt_template
     context_window: int = 3
     timeout: float = 5.0
-    ollama_url: str = "http://localhost:11434/v1"
+    ollama_url: str = "http://127.0.0.1:11434/v1"
     gemini_api_key: str = ""
     openai_api_key: str = ""
 
@@ -74,8 +93,8 @@ class DisplayConfig(BaseModel):
     font_size_source: int = 14
     font_size_romaji: int = 10
     color_translation: str = "#00ff00"
-    color_source: str = "#cccccc"
-    color_romaji: str = "#888888"
+    color_source: str = "#ffffff"
+    color_romaji: str = "#d8d8d8"
     color_background: str = "#000000"
     history_count: int = 4
     click_through: bool = False
@@ -84,6 +103,9 @@ class DisplayConfig(BaseModel):
 
 
 class HotkeyConfig(BaseModel):
+    # Disable in secondary instances — global hotkeys are system-wide, so
+    # two instances would both react to every press.
+    enabled: bool = True
     toggle_pause: str = "ctrl+shift+t"
     toggle_music: str = "ctrl+shift+m"
     show_settings: str = "ctrl+shift+s"
@@ -97,9 +119,12 @@ class AppConfig(BaseModel):
     display: DisplayConfig = Field(default_factory=DisplayConfig)
     hotkeys: HotkeyConfig = Field(default_factory=HotkeyConfig)
     music_mode: bool = False
+    # Names and terms, one per line: source | readings | translation
+    glossary: str = ""
 
 
-def load_config(path: Path = CONFIG_FILE) -> AppConfig:
+def load_config(path: Optional[Path] = None) -> AppConfig:
+    path = path or _config_path
     if path.exists():
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -110,7 +135,8 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
     return AppConfig()
 
 
-def save_config(config: AppConfig, path: Path = CONFIG_FILE) -> None:
+def save_config(config: AppConfig, path: Optional[Path] = None) -> None:
+    path = path or _config_path
     try:
         data = config.model_dump(mode="json")
         path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True), encoding="utf-8")

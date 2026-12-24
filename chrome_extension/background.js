@@ -1,8 +1,11 @@
 // Background service worker — bridges popup ↔ offscreen document.
 // The popup sends commands; the offscreen document holds the persistent
-// MediaStream, AudioContext, and WebSocket that survive popup close.
-
-let capturing = false;
+// MediaStreams, AudioContexts, and WebSockets that survive popup close.
+// Multiple tabs can be captured at once, each keyed by tabId.
+//
+// The offscreen document owns the capture state: this service worker can
+// be killed and restarted by Chrome at any time, so status queries are
+// forwarded to the offscreen document instead of being cached here.
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'start-capture') {
@@ -10,25 +13,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // async response
   }
   if (msg.type === 'stop-capture') {
-    handleStopCapture().then(sendResponse);
+    handleStopCapture(msg.tabId).then(sendResponse);
     return true;
   }
   if (msg.type === 'get-status') {
-    sendResponse({ capturing });
-    return false;
-  }
-  // Forward status updates from offscreen to any open popup
-  if (msg.type === 'capture-status') {
-    capturing = msg.capturing;
-    return false;
+    handleGetStatus().then(sendResponse);
+    return true;
   }
 });
 
-async function ensureOffscreenDocument() {
+async function hasOffscreenDocument() {
   const existingContexts = await chrome.runtime.getContexts({
     contextTypes: ['OFFSCREEN_DOCUMENT'],
   });
-  if (existingContexts.length > 0) return;
+  return existingContexts.length > 0;
+}
+
+async function ensureOffscreenDocument() {
+  if (await hasOffscreenDocument()) return;
   await chrome.offscreen.createDocument({
     url: 'offscreen.html',
     reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
@@ -47,23 +49,32 @@ async function handleStartCapture(tabId, port) {
       type: 'offscreen-start',
       streamId,
       port,
+      tabId,
     });
-    if (response && response.ok) {
-      capturing = true;
-    }
     return response;
   } catch (e) {
     return { ok: false, error: e.message };
   }
 }
 
-async function handleStopCapture() {
+async function handleStopCapture(tabId) {
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'offscreen-stop' });
-    capturing = false;
+    const response = await chrome.runtime.sendMessage({
+      type: 'offscreen-stop',
+      tabId,
+    });
     return response || { ok: true };
   } catch (e) {
-    capturing = false;
     return { ok: true };
+  }
+}
+
+async function handleGetStatus() {
+  try {
+    if (!(await hasOffscreenDocument())) return { captures: {} };
+    const response = await chrome.runtime.sendMessage({ type: 'offscreen-status' });
+    return response && response.captures ? response : { captures: {} };
+  } catch (e) {
+    return { captures: {} };
   }
 }
