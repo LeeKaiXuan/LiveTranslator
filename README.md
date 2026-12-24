@@ -1,4 +1,4 @@
-# LiveTranslator V2
+# LiveTranslator
 
 Live subtitles in Traditional Chinese for anything your Windows PC plays: streams, videos, meetings, games.
 
