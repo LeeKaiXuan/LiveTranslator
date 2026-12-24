@@ -1,26 +1,30 @@
+# Each package stays below the next version that may break the app. To raise a
+# limit, install the new version, run the tests and try the feature that uses it.
+
 # Core dependencies
-proc-tap>=1.0.0
-pyaudiowpatch>=0.2.12
-faster-whisper>=1.0.0
-nvidia-cublas-cu12
-numpy
-httpx
+proc-tap>=1.0.3,<2
+pyaudiowpatch>=0.2.12,<0.3
+faster-whisper>=1.2.1,<2
+SpeechRecognition>=3.14,<4
+nvidia-cublas-cu12>=12.9,<13
+numpy>=2.2,<3
+httpx>=0.28,<0.29
 
 # Config
-pydantic>=2.0
-pyyaml
+pydantic>=2.12,<3
+pyyaml>=6.0,<7
 
 # Translation backends
-openai>=1.0
-google-genai>=1.0
+openai>=2.16,<3
+google-genai>=1.61,<2
 
 # Text processing
-pykakasi
+pykakasi>=2.3,<3
 
 # WebSocket (for Chrome tab capture)
-websockets>=12.0
+websockets>=15.0,<16
 
 # UI
-pystray
-Pillow
-keyboard
+pystray>=0.19.5,<0.20
+Pillow>=12.1,<13
+keyboard>=0.13.5,<0.14
