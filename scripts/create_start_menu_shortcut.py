@@ -1,4 +1,4 @@
-"""Add a "LiveTranslator" entry to the current user's Start menu.
+"""Add a "LiveTranslator" entry, which opens the launcher, to the Start menu.
 
 Re-run it after moving the project folder or changing the Python install:
     python scripts/create_start_menu_shortcut.py
@@ -35,8 +35,8 @@ def main() -> None:
     env = {
         **os.environ,
         "LT_TARGET": str(pythonw),
-        "LT_ARGS": f'"{ROOT / "main.py"}"',
-        "LT_ROOT": str(ROOT),  # config.yaml is looked up relative to this
+        "LT_ARGS": f'"{ROOT / "launcher.py"}"',
+        "LT_ROOT": str(ROOT),
         "LT_ICON": f"{ROOT / 'assets' / 'icon.ico'},0",
     }
     result = subprocess.run(

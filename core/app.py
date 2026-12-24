@@ -8,13 +8,13 @@ from typing import Optional
 
 from core.config import AppConfig, get_config_path, load_config, save_config
 from core.events import EventBus, EventType
+from core.instance import RELOAD, STOP, open_launcher, read_config, received
 from core.pipeline import Pipeline
 from core.pipeline_manager import PipelineManager
 from core.types import AppState, AudioSourceType, STTEngineType
 from display.overlay import SubtitleOverlay
 from plugins.loader import load_plugins
 from ui.hotkeys import HotkeyManager
-from ui.settings_window import SettingsWindow
 from ui.tray import SystemTray
 
 logger = logging.getLogger(__name__)
@@ -31,9 +31,11 @@ class Application:
         self._tray: Optional[SystemTray] = None
         self._hotkeys: Optional[HotkeyManager] = None
         self._root: Optional[tk.Tk] = None
-        self._settings_window: Optional[SettingsWindow] = None
         self._overlay_visible = True
-        self._config_before_edit: Optional[AppConfig] = None
+        # The config the pipeline was last started with, and whether it is
+        # still starting. Settings applied meanwhile wait until it is done.
+        self._pipeline_config: Optional[AppConfig] = None
+        self._pipeline_busy = False
         self._quitting = False
 
     @property
@@ -69,6 +71,8 @@ class Application:
         # Create pipeline (managed: settings-driven restarts, crash containment)
         self._pipeline_mgr = PipelineManager(event_bus=self._bus, display=self._overlay)
         self._pipeline_mgr.create(self._config)
+        self._pipeline_config = self._config
+        self._pipeline_busy = True
 
         # Setup system tray
         self._tray = SystemTray(
@@ -81,23 +85,14 @@ class Application:
         )
         self._tray.start()
 
-        # Setup hotkeys (disabled in secondary instances — they're global,
-        # so two instances would both react to every press)
-        if self._config.hotkeys.enabled:
-            self._hotkeys = HotkeyManager()
-            self._hotkeys.register(self._config.hotkeys.toggle_pause, self._toggle_pause)
-            self._hotkeys.register(self._config.hotkeys.toggle_music, self._toggle_music)
-            self._hotkeys.register(self._config.hotkeys.show_settings, self._open_settings)
-            self._hotkeys.register(self._config.hotkeys.toggle_click_through, self._toggle_click_through)
-            self._hotkeys.start()
-        else:
-            logger.info("Global hotkeys disabled by config")
+        self._start_hotkeys()
 
         # Listen for state changes
         self._bus.subscribe(EventType.STATE_CHANGED, self._on_state_changed)
 
         # Start pipeline in a thread (to not block UI)
         self._root.after(100, self._start_pipeline)
+        self._root.after(300, self._poll_commands)
 
         # Handle window close
         self._root.protocol("WM_DELETE_WINDOW", self._quit)
@@ -107,6 +102,20 @@ class Application:
             self._root.mainloop()
         except KeyboardInterrupt:
             self._quit()
+
+    def _start_hotkeys(self) -> None:
+        # Hotkeys are global: of the instances running together, only one
+        # should have them enabled, or all would react to every press
+        hk = self._config.hotkeys
+        if not hk.enabled:
+            logger.info("Global hotkeys disabled by config")
+            return
+        self._hotkeys = HotkeyManager()
+        self._hotkeys.register(hk.toggle_pause, self._toggle_pause)
+        self._hotkeys.register(hk.toggle_music, self._toggle_music)
+        self._hotkeys.register(hk.show_settings, self._open_settings)
+        self._hotkeys.register(hk.toggle_click_through, self._toggle_click_through)
+        self._hotkeys.start()
 
     def _needs_setup(self) -> bool:
         """Check if audio source is configured and ready."""
@@ -121,7 +130,8 @@ class Application:
             logger.info("Audio source not configured, opening settings...")
             if self._overlay:
                 self._overlay.show_status("Please configure audio source in Settings")
-            self._root.after(500, self._open_settings)
+            self._open_settings()
+            self._pipeline_ready()
             return
 
         def _start():
@@ -134,6 +144,7 @@ class Application:
                     self._overlay.show_status(f"Error: {e}")
                 if self._tray:
                     self._tray.set_state("error")
+            self._on_ui(self._pipeline_ready)
 
         threading.Thread(target=_start, daemon=True).start()
 
@@ -169,68 +180,82 @@ class Application:
             logger.warning("Failed to save click-through config")
         logger.info(status)
 
-    def _open_settings(self) -> None:
-        if self._config is None:
+    def _poll_commands(self) -> None:
+        """Carry out what the launcher asks for."""
+        path = get_config_path()
+        if received(path, STOP):
+            self._quit()
             return
-        # Snapshot config BEFORE the settings window mutates it in-place.
-        # _save() modifies the same object, so we need a deep copy for diffing.
-        self._config_before_edit = self._config.model_copy(deep=True)
-        self._settings_window = SettingsWindow(
-            config=self._config,
-            on_save=self._on_settings_saved,
-        )
-        self._settings_window.show(self._root)
+        if received(path, RELOAD):
+            try:
+                self._apply_config(read_config(path))
+            except Exception as e:
+                logger.exception("Error applying settings")
+                self._overlay.show_status(f"Settings error: {e}")
+        self._root.after(300, self._poll_commands)
 
-    def _on_settings_saved(self, new_config: AppConfig) -> None:
+    def _open_settings(self) -> None:
+        """Settings are edited in the launcher, which sends them back here."""
+        open_launcher(get_config_path())
+
+    def _apply_config(self, new_config: AppConfig) -> None:
+        old_config = self._config
+        self._config = new_config
+        logger.info("Configuration updated")
+        self._overlay.apply_config(new_config.display)
+        if new_config.hotkeys != old_config.hotkeys:
+            if self._hotkeys:
+                self._hotkeys.stop()
+                self._hotkeys = None
+            self._start_hotkeys()
+        self._overlay.show_status("Settings applied")
+        self._update_pipeline()
+
+    def _update_pipeline(self) -> None:
+        """Restart the pipeline if its settings differ from the current ones."""
+        if self._pipeline_busy:
+            return  # _pipeline_ready() comes back here
+        old, new = self._pipeline_config, self._config
+        audio_changed = old.audio != new.audio
+        stt_changed = old.stt != new.stt
+        translation_changed = old.translation != new.translation
+        if old.glossary != new.glossary:
+            translation_changed = True
+            if new.stt.engine == STTEngineType.HAAS:
+                stt_changed = True
+        if not (audio_changed or stt_changed or translation_changed):
+            return
+
+        self._overlay.show_status("Restarting pipeline...")
+
+        def _on_error(e: Exception) -> None:
+            self._overlay.show_status(f"Restart error: {e}")
+            self._on_ui(self._pipeline_ready)
+
+        # In the background, to avoid blocking the UI
+        if self._pipeline_mgr.restart_async(
+            new,
+            audio_changed=audio_changed,
+            stt_changed=stt_changed,
+            on_ready=lambda: self._on_ui(self._start_pipeline),
+            on_error=_on_error,
+        ):
+            self._pipeline_config = new
+            self._pipeline_busy = True
+        else:  # the previous restart is just finishing
+            self._root.after(300, self._update_pipeline)
+
+    def _on_ui(self, func) -> None:
+        """Run func on the UI thread; dropped if the application is quitting."""
         try:
-            old_config = self._config_before_edit or new_config
-            self._config = new_config
-            logger.info("Configuration updated")
+            self._root.after(0, func)
+        except (RuntimeError, tk.TclError):
+            logger.debug("Quitting, dropped %s", func.__name__)
 
-            # Apply display changes immediately (opacity, fonts, colors)
-            if self._overlay:
-                self._overlay.apply_config(new_config.display)
-
-            # Check which sections actually changed
-            audio_changed = old_config.audio != new_config.audio
-            stt_changed = old_config.stt != new_config.stt
-            translation_changed = old_config.translation != new_config.translation
-            if old_config.glossary != new_config.glossary:
-                translation_changed = True
-                if new_config.stt.engine == STTEngineType.HAAS:
-                    stt_changed = True
-
-            # Only restart pipeline if audio/STT/translation config changed
-            if not (audio_changed or stt_changed or translation_changed):
-                logger.info("Only display/hotkey settings changed, no pipeline restart needed")
-                if self._overlay:
-                    self._overlay.show_status("Settings applied")
-                return
-
-            if self._overlay:
-                self._overlay.show_status("Restarting pipeline...")
-
-            def _on_ready() -> None:
-                # Schedule start on main thread
-                if self._root:
-                    self._root.after(300, self._start_pipeline)
-
-            def _on_error(e: Exception) -> None:
-                if self._overlay:
-                    self._overlay.show_status(f"Restart error: {e}")
-
-            # Restart pipeline in background to avoid blocking the UI
-            if self._pipeline_mgr:
-                self._pipeline_mgr.restart_async(
-                    new_config,
-                    audio_changed=audio_changed,
-                    stt_changed=stt_changed,
-                    on_ready=_on_ready,
-                    on_error=_on_error,
-                )
-
-        except Exception:
-            logger.exception("Error applying settings")
+    def _pipeline_ready(self) -> None:
+        """The pipeline has started, or failed to."""
+        self._pipeline_busy = False
+        self._update_pipeline()
 
     def _on_geometry_changed(self, display_config) -> None:
         """Called when the overlay is moved or resized. Persist to config."""

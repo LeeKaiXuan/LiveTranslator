@@ -96,10 +96,20 @@ If you want to capture audio from a **single browser tab** (e.g. one specific Yo
 ## Quick Start
 
 ```bash
-python main.py
+python launcher.py
 ```
 
-To launch it from the Windows Start menu instead (no console window), run this once:
+Everything is in this one window. On the left is every `config*.yaml` in the project folder, on the right the settings of the selected one:
+
+- **Start** runs the selected config, with its own subtitle window. Start as many as you like; closing the launcher leaves them running.
+- **Stop** closes the selected config.
+- **Apply** saves your edits. If the config is running, they take effect right away, so you can try settings out while it translates. Changes to audio, STT, translation or vocabulary interrupt it for a few seconds.
+- **Revert** drops the edits you have not applied.
+- **New config** copies the selected config under a new name, on a free port.
+
+To skip the launcher, run `python main.py`, which opens `config.yaml` directly.
+
+To open the launcher from the Windows Start menu (no console window), run this once:
 
 ```bash
 python scripts/create_start_menu_shortcut.py
@@ -117,7 +127,7 @@ Then search for **LiveTranslator** in Start; right-click it to pin it. Run the s
 ### Basic workflow:
 
 1. **Play audio** in any application (browser, media player, etc.)
-2. **Right-click** the subtitle overlay → **Settings**
+2. Open the launcher and select a config
 3. In the **Audio** tab:
    - Set Source Type to `process` (per-app), `chrome_tab` (single browser tab), or `wasapi_loopback` (all audio)
    - For `process`: Click **Refresh Processes** and select your app (e.g. `chrome.exe`)
@@ -125,7 +135,7 @@ Then search for **LiveTranslator** in Start; right-click it to pin it. Run the s
 4. In the **Translation** tab:
    - Select your backend (ollama / gemini / openai)
    - Enter API keys if using cloud backends
-5. Click **Save** — the app restarts with new settings
+5. Click **Start** (or **Apply**, if it is already running)
 6. Japanese speech is transcribed and translated in real-time!
 
 ---
@@ -138,7 +148,7 @@ Then search for **LiveTranslator** in Start; right-click it to pin it. Run the s
 - **Right-click** for context menu:
   - Pause / Resume translation
   - Toggle Music Mode (shows original text without translation)
-  - Open Settings
+  - Open Settings (in the launcher)
   - Quit
 
 ### System Tray
@@ -158,13 +168,13 @@ Right-click the tray icon for the same menu options.
 | `Ctrl+Shift+M` | Toggle music mode |
 | `Ctrl+Shift+S` | Open settings |
 
-Hotkeys are customizable in Settings → Hotkeys tab.
+Hotkeys are customizable in Settings → Hotkeys tab. They work system-wide, so enable them in only one of the configs you run together; configs made with **New config** start with them off.
 
 ---
 
 ## Settings
 
-All settings are saved to `config.yaml` and can be edited via the Settings GUI or by editing the file directly.
+Each config file has its own settings. Edit them in the [launcher](#quick-start) and click **Apply**.
 
 ### Audio Tab
 | Setting | Description |
@@ -234,7 +244,7 @@ Captures audio from **individual browser tabs** using a Chrome extension. Perfec
 
 #### Usage
 
-1. In LiveTranslator Settings → Audio tab, set Source Type to `chrome_tab` and click **Save**
+1. In LiveTranslator Settings → Audio tab, set Source Type to `chrome_tab` and click **Apply**
 2. Click the **LiveTranslator Tab Capture** extension icon in Chrome's toolbar
 3. Select the tab you want to capture from the list
 4. Click **Start Capture**
@@ -251,7 +261,7 @@ Captures audio from **individual browser tabs** using a Chrome extension. Perfec
 
 ## Dual-Stream: Translate Two Tabs at Once (experimental)
 
-Run two LiveTranslator instances, each with its own config file, overlay window, and WebSocket port:
+Run two LiveTranslator instances, each with its own config file, overlay window, and WebSocket port. The easiest way is the [launcher](#quick-start): create a second config under **New config**, then start both. From the command line:
 
 ```bash
 python main.py                          # instance 1: config.yaml  (port 8765)
@@ -260,7 +270,7 @@ python main.py --config config2.yaml    # instance 2: config2.yaml (port 8766)
 
 Then in the extension popup, start a capture on the first tab with port `8765` and on the second tab with port `8766`.
 
-The second config file should differ from the first in:
+The second config file should differ from the first in the settings below. **New config** takes care of the first three:
 
 | Setting | Why |
 |---|---|
@@ -381,7 +391,8 @@ The app should restart the pipeline with the new settings.
 
 ```
 LiveTranslator/
-├── main.py              # Entry point
+├── launcher.py          # Launcher window: create, edit, start and stop configs
+├── main.py              # Entry point (one config)
 ├── config.yaml          # User settings (auto-generated)
 ├── requirements.txt     # Python dependencies
 ├── README.md            # This file
@@ -390,6 +401,7 @@ LiveTranslator/
 │   ├── app.py           # App lifecycle
 │   ├── config.py        # Config models
 │   ├── events.py        # Event bus
+│   ├── instance.py      # Config files, and talking to running instances
 │   ├── pipeline.py      # Audio→STT→Translate→Display
 │   └── types.py         # Shared types
 │
@@ -422,7 +434,7 @@ LiveTranslator/
 │   └── overlay.py       # Tkinter overlay
 │
 ├── ui/                  # User interface
-│   ├── settings_window.py
+│   ├── settings_panel.py  # Settings form, shown in the launcher
 │   ├── tray.py          # System tray
 │   └── hotkeys.py       # Global hotkeys
 │

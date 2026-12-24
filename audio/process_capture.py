@@ -63,6 +63,7 @@ def list_window_processes() -> list[ProcessInfo]:
         output = subprocess.check_output(
             ["tasklist", "/FO", "CSV", "/NH"],
             text=True, timeout=10, errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         for line in output.strip().split("\n"):
             parts = [p for p in line.strip().split('"') if p and p != ","]

@@ -3,10 +3,10 @@ from __future__ import annotations
 import logging
 import tkinter as tk
 from tkinter import ttk
-from typing import Callable, Optional
+from typing import Any
 
 from audio.device_manager import list_audio_devices, list_audio_processes
-from core.config import AppConfig, save_config
+from core.config import AppConfig
 from core.types import AudioSourceType, STTEngineType, TranslationBackend
 from stt import get_supported_languages, get_available_models
 from stt.base import ALL_LANGUAGES
@@ -15,31 +15,68 @@ from ui.tooltip import tip
 logger = logging.getLogger(__name__)
 
 
-class SettingsWindow:
-    """Tabbed settings GUI for configuration."""
+def _differences(old: dict, new: dict) -> dict:
+    """The parts of new that differ from old, keeping the nesting."""
+    result = {}
+    for key, value in new.items():
+        if isinstance(value, dict):
+            if nested := _differences(old[key], value):
+                result[key] = nested
+        elif value != old[key]:
+            result[key] = value
+    return result
 
-    def __init__(
-        self,
-        config: AppConfig,
-        on_save: Optional[Callable[[AppConfig], None]] = None,
-    ) -> None:
+
+def merge(config: AppConfig, changes: dict) -> AppConfig:
+    """A copy of config with changes (as given by SettingsPanel.changes)."""
+    data = config.model_dump()
+    for section, value in changes.items():
+        if isinstance(value, dict):
+            data[section].update(value)
+        else:
+            data[section] = value
+    return AppConfig(**data)
+
+
+class SettingsPanel(ttk.Frame):
+    """Tabbed form for editing a config. Saving it is up to the owner."""
+
+    def __init__(self, parent: tk.Misc, config: AppConfig) -> None:
+        super().__init__(parent)
         self._config = config
-        self._on_save = on_save
-        self._window: Optional[tk.Toplevel] = None
+        self._build()
+        self._unchanged = self._collect()
 
-    def show(self, parent: Optional[tk.Tk] = None) -> None:
-        if self._window and self._window.winfo_exists():
-            self._window.lift()
-            return
+    @property
+    def config(self) -> AppConfig:
+        """The config without the user's unapplied edits."""
+        return self._config
 
-        self._window = tk.Toplevel(parent) if parent else tk.Tk()
-        self._window.title("Settings — LiveTranslator")
-        self._window.geometry("650x700")
-        self._window.attributes("-topmost", True)
-        self._window.minsize(600, 500)
+    def changes(self) -> dict[str, Any]:
+        """What the user has edited since the last mark_applied().
 
-        notebook = ttk.Notebook(self._window)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        Raises ValueError if a number field can't be read."""
+        try:
+            return _differences(self._unchanged, self._collect())
+        except tk.TclError as e:
+            raise ValueError(f"A number field is empty or invalid ({e})") from None
+
+    def mark_applied(self, config: AppConfig) -> None:
+        """The edits are now part of config."""
+        self._config = config
+        self._unchanged = self._collect()
+
+    @property
+    def tab(self) -> int:
+        return self._notebook.index("current")
+
+    @tab.setter
+    def tab(self, index: int) -> None:
+        self._notebook.select(index)
+
+    def _build(self) -> None:
+        notebook = self._notebook = ttk.Notebook(self)
+        notebook.pack(fill=tk.BOTH, expand=True)
 
         # Audio tab
         audio_frame = ttk.Frame(notebook, padding=10)
@@ -94,12 +131,6 @@ class SettingsWindow:
         notebook.add(hotkey_frame, text="Hotkeys")
         self._build_hotkey_tab(hotkey_frame)
 
-        # Save button
-        btn_frame = ttk.Frame(self._window)
-        btn_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
-        ttk.Button(btn_frame, text="Save", command=self._save).pack(side=tk.RIGHT)
-        ttk.Button(btn_frame, text="Cancel", command=self._window.destroy).pack(side=tk.RIGHT, padx=5)
-
     def _build_audio_tab(self, frame: ttk.Frame) -> None:
         ttk.Label(frame, text="Audio Source:").grid(row=0, column=0, sticky=tk.W, pady=5)
         self._audio_source_var = tk.StringVar(value=self._config.audio.source_type.value)
@@ -127,6 +158,7 @@ class SettingsWindow:
             height=8,
             width=60,
             selectmode=tk.SINGLE,
+            exportselection=False,  # keep the choice when text is selected elsewhere
             font=("Consolas", 9),
         )
         scrollbar = ttk.Scrollbar(self._process_frame, orient=tk.VERTICAL, command=self._process_listbox.yview)
@@ -170,7 +202,7 @@ class SettingsWindow:
             font=("Segoe UI", 8), foreground="gray",
         ).grid(row=5, column=0, columnspan=2, sticky=tk.W, pady=(10, 0), padx=5)
 
-        self._refresh_processes()
+        self._processes = None  # listed when first shown
         self._update_process_list_state()
 
     def _build_stt_tab(self, frame: ttk.Frame) -> None:
@@ -287,6 +319,8 @@ class SettingsWindow:
             self._process_frame.grid()
             self._process_btn_frame.grid()
             self._capture_label.grid()
+            if self._processes is None:
+                self._refresh_processes()
         else:
             self._process_frame.grid_remove()
             self._process_btn_frame.grid_remove()
@@ -427,8 +461,6 @@ class SettingsWindow:
         self._gemini_refresh_btn.pack(side=tk.LEFT, padx=(5, 0))
         self._gemini_status_label = ttk.Label(gemini_model_row, text="", foreground="gray")
         self._gemini_status_label.pack(side=tk.LEFT, padx=(5, 0))
-        if self._config.translation.gemini_api_key:
-            self._fetch_gemini_models()
 
         # OpenAI
         openai_frame = ttk.LabelFrame(frame, text="OpenAI (Cloud)", padding=6)
@@ -542,6 +574,11 @@ class SettingsWindow:
         w.grid(row=3, column=1, sticky=tk.W, pady=5, padx=5)
         tip(w, "Toggle click-through mode on the overlay.\nEssential for disabling click-through\nwhen mouse events pass through the window.")
 
+        self._hk_enabled_var = tk.BooleanVar(value=self._config.hotkeys.enabled)
+        w = ttk.Checkbutton(frame, text="Enable global hotkeys", variable=self._hk_enabled_var)
+        w.grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=5)
+        tip(w, "Hotkeys work system-wide, so turn them on in only one of the\nconfigs you run together.")
+
     def _fetch_gemini_models(self) -> None:
         """Fetch available Gemini models using the API key."""
         api_key = self._gemini_key_var.get().strip()
@@ -579,14 +616,18 @@ class SettingsWindow:
                     return (2, n)
                 models.sort(key=sort_key)
 
-                if self._window and self._window.winfo_exists():
-                    self._window.after(0, self._update_gemini_models, models, "")
+                self._show_gemini_models(models, "")
             except Exception as e:
-                err = str(e)[:50]
-                if self._window and self._window.winfo_exists():
-                    self._window.after(0, self._update_gemini_models, [], err)
+                self._show_gemini_models([], str(e)[:50])
 
         threading.Thread(target=_fetch, daemon=True).start()
+
+    def _show_gemini_models(self, models: list, error: str) -> None:
+        """Called from the fetching thread; the panel may be gone by now."""
+        try:
+            self.after(0, self._update_gemini_models, models, error)
+        except (RuntimeError, tk.TclError):
+            pass
 
     def _update_gemini_models(self, models: list, error: str) -> None:
         self._gemini_refresh_btn.config(state="normal")
@@ -621,17 +662,17 @@ class SettingsWindow:
             self._process_listbox.insert(tk.END, "(Failed to list processes)")
             self._processes = []
 
-    def _save(self) -> None:
-        c = self._config
+    def _collect(self) -> dict[str, Any]:
+        """The config with the values now in the form."""
+        c = self._config.model_copy(deep=True)
 
         # Audio
         c.audio.source_type = AudioSourceType(self._audio_source_var.get())
         selection = self._process_listbox.curselection()
-        if selection and self._processes:
+        if c.audio.source_type == AudioSourceType.PROCESS and selection and self._processes:
             idx = selection[0]
             if 0 <= idx < len(self._processes):
                 c.audio.process_pid = self._processes[idx].pid
-                c.audio.source_type = AudioSourceType.PROCESS
         c.audio.ws_port = self._ws_port_var.get()
 
         # STT
@@ -678,22 +719,10 @@ class SettingsWindow:
         c.display.click_through = self._click_through_var.get()
 
         # Hotkeys
+        c.hotkeys.enabled = self._hk_enabled_var.get()
         c.hotkeys.toggle_pause = self._hk_pause_var.get()
         c.hotkeys.toggle_music = self._hk_music_var.get()
         c.hotkeys.show_settings = self._hk_settings_var.get()
         c.hotkeys.toggle_click_through = self._hk_click_through_var.get()
 
-        try:
-            save_config(c)
-        except Exception as e:
-            logger.exception("Failed to save config")
-            import tkinter.messagebox as mb
-            mb.showerror("Save Error", f"Failed to save settings:\n{e}")
-            return
-
-        if self._on_save:
-            self._on_save(c)
-
-        if self._window:
-            self._window.destroy()
-        logger.info("Settings saved")
+        return c.model_dump()

@@ -104,6 +104,7 @@ class SubtitleOverlay(Display):
     def _apply_config(self, config: DisplayConfig) -> None:
         old_click_through = self._config.click_through
         self._config = config
+        self._base_history_count = config.history_count
         root = self._root
         if root is None:
             return

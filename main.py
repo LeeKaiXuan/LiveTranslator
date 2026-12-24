@@ -31,6 +31,13 @@ def main() -> None:
         # Per-instance log/crash files so two processes never share one file
         instance = Path(args.config).stem
 
+    # Two processes on one config would fight over its port and log files
+    from core.config import get_config_path
+    from core.instance import RELOAD, STOP, claim, listen
+    if not claim(get_config_path()):
+        sys.exit(f"LiveTranslator is already running with {get_config_path()}")
+    listen(get_config_path(), STOP, RELOAD)
+
     setup_logging(instance=instance)
 
     import logging
