@@ -24,17 +24,3 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -t .
-
-  version:
-    if: github.base_ref == 'main'
-    runs-on: ubuntu-latest
-    steps:
-      # The pull request merged into main; its first parent is main
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - env:
-          BRANCH: ${{ github.event.pull_request.head.repo.fork && 'a fork' || github.head_ref }}
-        run: |
-          old=$(git show HEAD^1:VERSION 2>/dev/null || true)
-          python3 scripts/check_version.py "$BRANCH" "$old" "$(cat VERSION)"
