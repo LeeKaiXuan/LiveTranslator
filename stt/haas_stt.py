@@ -58,7 +58,7 @@ class HaasSTT(SegmentedSTT):
             (self._model_path, "Haas model"),
         ):
             if not path.is_file():
-                raise RuntimeError(f"{what} not found at {path} (see README: Local models)")
+                raise RuntimeError(f"{what} not found at {path} (see README: Haas + Hy-MT3)")
         with self._lock:
             self._start_server()
 
