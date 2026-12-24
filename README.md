@@ -99,6 +99,14 @@ If you want to capture audio from a **single browser tab** (e.g. one specific Yo
 python main.py
 ```
 
+To launch it from the Windows Start menu instead (no console window), run this once:
+
+```bash
+python scripts/create_start_menu_shortcut.py
+```
+
+Then search for **LiveTranslator** in Start; right-click it to pin it. Run the script again if you move the project folder or change your Python install.
+
 ### What happens on first run:
 
 1. The app creates a default `config.yaml`
