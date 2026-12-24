@@ -7,6 +7,7 @@ from pathlib import Path
 
 from core import instance
 from core.config import API_KEYS_FILE, AppConfig, move_api_keys, read_config, save_config
+from core.types import STTEngineType
 
 
 class InstanceTest(unittest.TestCase):
@@ -71,6 +72,15 @@ class InstanceTest(unittest.TestCase):
         self.assertNotIn("secret-key", "".join(logs.output))
         self.assertEqual(secret.read_text(encoding="utf-8"), broken)
         self.assertEqual(self.base.read_text(encoding="utf-8"), before)
+
+    def test_config_with_the_removed_vosk_engine_uses_whisper(self):
+        old = self.root / "config-old.yaml"
+        old.write_text("stt:\n  engine: vosk\n  language: en\n", encoding="utf-8")
+        config = read_config(old)
+        self.assertEqual((config.stt.engine, config.stt.language),
+                         (STTEngineType.FASTER_WHISPER, "en"))
+        save_config(config, old)
+        self.assertIn("engine: faster_whisper", old.read_text(encoding="utf-8"))
 
     def test_bad_or_taken_names_are_refused(self):
         instance.create_config("a", 8770, None, self.root)

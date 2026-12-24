@@ -65,9 +65,6 @@ def create_stt_engine(config: AppConfig) -> STTEngine:
         if "-" not in lang:
             lang = {"ja": "ja-JP", "en": "en-US", "zh": "zh-TW", "ko": "ko-KR"}.get(lang, lang)
         return GoogleSTT(language=lang)
-    elif config.stt.engine == STTEngineType.VOSK:
-        logger.warning("VOSK not yet implemented, falling back to faster-whisper")
-        return _create_faster_whisper(config)
     else:
         raise ValueError(f"Unknown STT engine: {config.stt.engine}")
 

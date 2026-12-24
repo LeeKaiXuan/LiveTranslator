@@ -56,7 +56,6 @@ ENGINES = {
     STTEngineType.FASTER_WHISPER.value: (
         "Whisper", "Many languages. Runs on this PC, about 4 GB of VRAM for large-v3"),
     STTEngineType.GOOGLE.value: ("Google", "Cloud service with rate limits"),
-    STTEngineType.VOSK.value: ("Vosk", "Not available yet"),
 }
 BACKENDS = {
     TranslationBackend.OLLAMA.value: ("Ollama", "Free, runs on this PC"),
@@ -208,10 +207,7 @@ class SettingsPanel(ttk.Frame):
             button.grid(row=row, column=0, sticky=tk.W)
             label = ttk.Label(frame, text=description, style="Muted.TLabel")
             label.grid(row=row, column=1, sticky=tk.W)
-            if value == STTEngineType.VOSK.value:
-                button.state(["disabled"])
-            else:
-                label.bind("<Button-1>", lambda _e, b=button: b.invoke())
+            label.bind("<Button-1>", lambda _e, b=button: b.invoke())
 
     @staticmethod
     def _row(section: ttk.Frame, title: str, hint: str = "") -> ttk.Frame:

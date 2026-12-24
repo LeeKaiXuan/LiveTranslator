@@ -3,10 +3,10 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.types import AudioSourceType, STTEngineType, TranslationBackend
 
@@ -61,6 +61,12 @@ class STTConfig(BaseModel):
     # Whisper hallucination filter: above this no_speech_prob, segments are
     # dropped if Whisper is also unsure of the words
     no_speech_threshold: float = 0.7
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def _replace_removed_engine(cls, engine: Any) -> Any:
+        # Vosk was offered up to 2.0.0, but always ran Whisper
+        return STTEngineType.FASTER_WHISPER if engine == "vosk" else engine
 
 
 class TranslationConfig(BaseModel):
