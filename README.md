@@ -111,6 +111,12 @@ Closing the launcher leaves the subtitles running. To start a config without it,
 
 Still stuck? [Open an issue](https://github.com/LeeKaiXuan/LiveTranslator/issues/new) with the steps to reproduce it and the newest files from the `logs` folder. Remove anything private from them first.
 
+## Versions
+
+`main` always holds the [latest release](https://github.com/LeeKaiXuan/LiveTranslator/releases/latest). To update, run `git pull` and then `pip install -r requirements.txt`. `python main.py --version` shows which one you have.
+
+To change the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 [MIT](LICENSE)

@@ -1,0 +1,26 @@
+name: Release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    env:
+      COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.pull_request.body }}
+        run: |
+          tag="v$(tr -d '[:space:]' < VERSION)"
+          gh release create "$tag" --target "$COMMIT" --title "$tag" --notes "$NOTES" --generate-notes

@@ -7,6 +7,7 @@ from pathlib import Path
 # Ensure the project root is on the Python path
 sys.path.insert(0, str(Path(__file__).parent))
 
+from core.version import VERSION
 from utils.log import setup_logging
 
 
@@ -22,6 +23,7 @@ def main() -> None:
         "Point each instance at its own file to run several at once "
         "(e.g. dual-stream translation).",
     )
+    parser.add_argument("--version", action="version", version=f"LiveTranslator {VERSION}")
     args = parser.parse_args()
 
     instance = None
@@ -42,6 +44,7 @@ def main() -> None:
 
     import logging
     logger = logging.getLogger(__name__)
+    logger.info("LiveTranslator %s", VERSION)
 
     try:
         from core.app import Application
